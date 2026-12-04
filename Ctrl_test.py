@@ -268,7 +268,8 @@ def cmd_fit(a, b):
         print(f"fit: vision saved (token PCA {a.k_token} + map {lin} {a.k_map})", flush=True)
     din, dz = D["train"]["inp"].shape[2], D["train"]["zs"].shape[2]
     R = np.abs(D["train"]["inp"]).reshape(-1, din).max(0) + 1e-6
-    margs = {k: getattr(a, k) for k in vars(a) if isinstance(getattr(a, k), (int, float, str, bool, type(None)))}
+    margs = {k: (list(v) if isinstance(v, (list, tuple)) else v) for k, v in vars(a).items()
+             if isinstance(v, (int, float, str, bool, type(None), list, tuple))}   # lists too (--lren-ema)
     dpath = os.path.join(mdir, "dest.pt")
     if not os.path.exists(dpath):
         state, f = fit_dest(a, b, pickle.load(open(vpath, "rb")), torch.device(b.device))
@@ -456,6 +457,10 @@ def h_width(a, mem, seed):
 def load_memory(path, dev="cpu"):
     d = torch.load(path, map_location=dev, weights_only=False)
     ns = argparse.Namespace(**d["args"])
+    ema = d["state"].get("ema_a")
+    if ema is not None and len(ema) and not getattr(ns, "lren_ema", None):
+        # checkpoints fitted before list options were saved: recover the half-lives from the stored decay rates
+        ns.lren_ema = [float(math.log(0.5) / math.log(float(x))) for x in ema]
     m = L.build(d["arm"], d["din"], d["dz"], ns, d["R"])
     m.load_state_dict(d["state"])
     m.eval()
