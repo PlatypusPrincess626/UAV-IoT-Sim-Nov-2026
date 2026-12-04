@@ -1,0 +1,608 @@
+nohup: ignoring input
+ch: train (200100, 56) / val (150094, 56) / test (150228, 56) from 575/151/234 episodes
+map: train (200100, 2, 32, 32) / val (150094, 2, 32, 32) / test (150228, 2, 32, 32) from 575/151/234 episodes
+train: 40250 token-row-day sequences x 144 steps from 575 episodes; outage-onset samples 180729
+val: 20083 token-row-day sequences x 144 steps from 151 episodes; outage-onset samples 91118
+test: 20124 token-row-day sequences x 144 steps from 234 episodes; outage-onset samples 85373
+vision dct seed 0: fitted in 2s
+fit: vision saved (token PCA 16 + map dct 32)
+fit: destination predictor (test): 0 min acc 1.00 (last heard 0.94); 1-5 min acc 0.92 (last heard 0.91); 6-15 min acc 0.74 (last heard 0.71); 16-30 min acc 0.53 (last heard 0.44); >30 min acc 0.55 (last heard 0.06)
+fit: lstm seed 0: 58 epochs, val NLL -2.205, certificate rho=inf L=inf  (265s)
+fit: lstm seed 1: 60 epochs, val NLL -2.280, certificate rho=inf L=inf  (278s)
+fit: lstm seed 2: 33 epochs, val NLL -2.000, certificate rho=inf L=inf  (141s)
+  lren@0.97g30 seed 0 epoch 1/120: val dream 0.16374 (best 0.16374, 0/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 2/120: val dream 0.15572 (best 0.15572, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 3/120: val dream 0.15510 (best 0.15510, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 4/120: val dream 0.14832 (best 0.14832, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 5/120: val dream 0.15106 (best 0.14832, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 6/120: val dream 0.14815 (best 0.14815, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 7/120: val dream 0.14119 (best 0.14119, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 8/120: val dream 0.13923 (best 0.13923, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 9/120: val dream 0.15026 (best 0.13923, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 10/120: val dream 0.14391 (best 0.13923, 1/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 11/120: val dream 0.13669 (best 0.13669, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 12/120: val dream 0.14193 (best 0.13669, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 13/120: val dream 0.14007 (best 0.13669, 1/12 without improvement)  90s
+  lren@0.97g30 seed 0 epoch 14/120: val dream 0.14067 (best 0.13669, 2/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 15/120: val dream 0.13777 (best 0.13669, 3/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 16/120: val dream 0.13705 (best 0.13669, 4/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 17/120: val dream 0.13233 (best 0.13233, 0/12 without improvement)  87s
+  lren@0.97g30 seed 0 epoch 18/120: val dream 0.13514 (best 0.13233, 0/12 without improvement)  81s
+  lren@0.97g30 seed 0 epoch 19/120: val dream 0.13604 (best 0.13233, 1/12 without improvement)  86s
+  lren@0.97g30 seed 0 epoch 20/120: val dream 0.13096 (best 0.13096, 0/12 without improvement)  85s
+  lren@0.97g30 seed 0 epoch 21/120: val dream 0.13376 (best 0.13096, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 22/120: val dream 0.13235 (best 0.13096, 1/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 23/120: val dream 0.13493 (best 0.13096, 2/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 24/120: val dream 0.14689 (best 0.13096, 3/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 25/120: val dream 0.12814 (best 0.12814, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 26/120: val dream 0.12353 (best 0.12353, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 27/120: val dream 0.12715 (best 0.12353, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 28/120: val dream 0.12242 (best 0.12242, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 29/120: val dream 0.12234 (best 0.12234, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 30/120: val dream 0.12563 (best 0.12234, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 31/120: val dream 0.11946 (best 0.11946, 0/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 32/120: val dream 0.12442 (best 0.11946, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 33/120: val dream 0.12088 (best 0.11946, 1/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 34/120: val dream 0.11892 (best 0.11892, 0/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 35/120: val dream 0.11911 (best 0.11892, 0/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 36/120: val dream 0.12035 (best 0.11892, 1/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 37/120: val dream 0.11971 (best 0.11892, 2/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 38/120: val dream 0.11327 (best 0.11327, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 39/120: val dream 0.11944 (best 0.11327, 0/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 40/120: val dream 0.11852 (best 0.11327, 1/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 41/120: val dream 0.11410 (best 0.11327, 2/12 without improvement)  90s
+  lren@0.97g30 seed 0 epoch 42/120: val dream 0.12371 (best 0.11327, 3/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 43/120: val dream 0.11833 (best 0.11327, 4/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 44/120: val dream 0.11512 (best 0.11327, 5/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 45/120: val dream 0.11667 (best 0.11327, 6/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 46/120: val dream 0.12243 (best 0.11327, 7/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 47/120: val dream 0.11749 (best 0.11327, 8/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 48/120: val dream 0.13018 (best 0.11327, 9/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 49/120: val dream 0.11331 (best 0.11327, 10/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 50/120: val dream 0.11118 (best 0.11118, 0/12 without improvement)  89s
+  lren@0.97g30 seed 0 epoch 51/120: val dream 0.11481 (best 0.11118, 0/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 52/120: val dream 0.11411 (best 0.11118, 1/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 53/120: val dream 0.11909 (best 0.11118, 2/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 54/120: val dream 0.11461 (best 0.11118, 3/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 55/120: val dream 0.11468 (best 0.11118, 4/12 without improvement)  88s
+  lren@0.97g30 seed 0 epoch 56/120: val dream 0.11141 (best 0.11118, 5/12 without improvement)  87s
+  lren@0.97g30 seed 0 epoch 57/120: val dream 0.12126 (best 0.11118, 6/12 without improvement)  81s
+  lren@0.97g30 seed 0 epoch 58/120: val dream 0.11595 (best 0.11118, 7/12 without improvement)  81s
+  lren@0.97g30 seed 0 epoch 59/120: val dream 0.11767 (best 0.11118, 8/12 without improvement)  81s
+  lren@0.97g30 seed 0 epoch 60/120: val dream 0.11485 (best 0.11118, 9/12 without improvement)  81s
+  lren@0.97g30 seed 0 epoch 61/120: val dream 0.11586 (best 0.11118, 10/12 without improvement)  81s
+  lren@0.97g30 seed 0 epoch 62/120: val dream 0.11324 (best 0.11118, 11/12 without improvement)  81s
+fit: lren@0.97g30 seed 0: 62 epochs, val NLL -1.697, certificate rho=0.97 L=28.61  (5444s)
+  lren@0.97g30 seed 1 epoch 1/120: val dream 0.15740 (best 0.15740, 0/12 without improvement)  84s
+  lren@0.97g30 seed 1 epoch 2/120: val dream 0.15581 (best 0.15581, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 3/120: val dream 0.15449 (best 0.15449, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 4/120: val dream 0.15008 (best 0.15008, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 5/120: val dream 0.15316 (best 0.15008, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 6/120: val dream 0.14785 (best 0.14785, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 7/120: val dream 0.14511 (best 0.14511, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 8/120: val dream 0.15025 (best 0.14511, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 9/120: val dream 0.14623 (best 0.14511, 1/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 10/120: val dream 0.15400 (best 0.14511, 2/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 11/120: val dream 0.14017 (best 0.14017, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 12/120: val dream 0.14014 (best 0.14014, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 13/120: val dream 0.13661 (best 0.13661, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 14/120: val dream 0.14700 (best 0.13661, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 15/120: val dream 0.14145 (best 0.13661, 1/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 16/120: val dream 0.13927 (best 0.13661, 2/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 17/120: val dream 0.14017 (best 0.13661, 3/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 18/120: val dream 0.13537 (best 0.13537, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 19/120: val dream 0.14026 (best 0.13537, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 20/120: val dream 0.13079 (best 0.13079, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 21/120: val dream 0.13737 (best 0.13079, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 22/120: val dream 0.13448 (best 0.13079, 1/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 23/120: val dream 0.13549 (best 0.13079, 2/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 24/120: val dream 0.13081 (best 0.13079, 3/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 25/120: val dream 0.13049 (best 0.13049, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 26/120: val dream 0.13330 (best 0.13049, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 27/120: val dream 0.12818 (best 0.12818, 0/12 without improvement)  90s
+  lren@0.97g30 seed 1 epoch 28/120: val dream 0.12717 (best 0.12717, 0/12 without improvement)  90s
+  lren@0.97g30 seed 1 epoch 29/120: val dream 0.12469 (best 0.12469, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 30/120: val dream 0.12195 (best 0.12195, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 31/120: val dream 0.13214 (best 0.12195, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 32/120: val dream 0.12570 (best 0.12195, 1/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 33/120: val dream 0.12220 (best 0.12195, 2/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 34/120: val dream 0.12280 (best 0.12195, 3/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 35/120: val dream 0.11951 (best 0.11951, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 36/120: val dream 0.12288 (best 0.11951, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 37/120: val dream 0.13104 (best 0.11951, 1/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 38/120: val dream 0.11609 (best 0.11609, 0/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 39/120: val dream 0.12138 (best 0.11609, 0/12 without improvement)  85s
+  lren@0.97g30 seed 1 epoch 40/120: val dream 0.11435 (best 0.11435, 0/12 without improvement)  81s
+  lren@0.97g30 seed 1 epoch 41/120: val dream 0.11498 (best 0.11435, 0/12 without improvement)  81s
+  lren@0.97g30 seed 1 epoch 42/120: val dream 0.11489 (best 0.11435, 1/12 without improvement)  82s
+  lren@0.97g30 seed 1 epoch 43/120: val dream 0.11709 (best 0.11435, 2/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 44/120: val dream 0.11295 (best 0.11295, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 45/120: val dream 0.11585 (best 0.11295, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 46/120: val dream 0.11437 (best 0.11295, 1/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 47/120: val dream 0.11504 (best 0.11295, 2/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 48/120: val dream 0.11439 (best 0.11295, 3/12 without improvement)  83s
+  lren@0.97g30 seed 1 epoch 49/120: val dream 0.11326 (best 0.11295, 4/12 without improvement)  81s
+  lren@0.97g30 seed 1 epoch 50/120: val dream 0.11422 (best 0.11295, 5/12 without improvement)  81s
+  lren@0.97g30 seed 1 epoch 51/120: val dream 0.11072 (best 0.11072, 0/12 without improvement)  85s
+  lren@0.97g30 seed 1 epoch 52/120: val dream 0.11509 (best 0.11072, 0/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 53/120: val dream 0.11527 (best 0.11072, 1/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 54/120: val dream 0.15222 (best 0.11072, 2/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 55/120: val dream 0.11905 (best 0.11072, 3/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 56/120: val dream 0.11349 (best 0.11072, 4/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 57/120: val dream 0.11099 (best 0.11072, 5/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 58/120: val dream 0.11091 (best 0.11072, 6/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 59/120: val dream 0.11113 (best 0.11072, 7/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 60/120: val dream 0.11198 (best 0.11072, 8/12 without improvement)  88s
+  lren@0.97g30 seed 1 epoch 61/120: val dream 0.11335 (best 0.11072, 9/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 62/120: val dream 0.11236 (best 0.11072, 10/12 without improvement)  89s
+  lren@0.97g30 seed 1 epoch 63/120: val dream 0.11257 (best 0.11072, 11/12 without improvement)  89s
+fit: lren@0.97g30 seed 1: 63 epochs, val NLL -1.615, certificate rho=0.97 L=28.09  (5530s)
+  lren@0.97g30 seed 2 epoch 1/120: val dream 0.16801 (best 0.16801, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 2/120: val dream 0.16947 (best 0.16801, 0/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 3/120: val dream 0.15654 (best 0.15654, 0/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 4/120: val dream 0.16005 (best 0.15654, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 5/120: val dream 0.16369 (best 0.15654, 1/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 6/120: val dream 0.15278 (best 0.15278, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 7/120: val dream 0.15015 (best 0.15015, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 8/120: val dream 0.15055 (best 0.15015, 0/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 9/120: val dream 0.14469 (best 0.14469, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 10/120: val dream 0.14747 (best 0.14469, 0/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 11/120: val dream 0.14177 (best 0.14177, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 12/120: val dream 0.14812 (best 0.14177, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 13/120: val dream 0.14081 (best 0.14081, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 14/120: val dream 0.15945 (best 0.14081, 0/12 without improvement)  86s
+  lren@0.97g30 seed 2 epoch 15/120: val dream 0.13590 (best 0.13590, 0/12 without improvement)  87s
+  lren@0.97g30 seed 2 epoch 16/120: val dream 0.14060 (best 0.13590, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 17/120: val dream 0.13816 (best 0.13590, 1/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 18/120: val dream 0.13933 (best 0.13590, 2/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 19/120: val dream 0.14113 (best 0.13590, 3/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 20/120: val dream 0.13886 (best 0.13590, 4/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 21/120: val dream 0.13320 (best 0.13320, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 22/120: val dream 0.13451 (best 0.13320, 0/12 without improvement)  83s
+  lren@0.97g30 seed 2 epoch 23/120: val dream 0.13300 (best 0.13300, 0/12 without improvement)  86s
+  lren@0.97g30 seed 2 epoch 24/120: val dream 0.13191 (best 0.13191, 0/12 without improvement)  84s
+  lren@0.97g30 seed 2 epoch 25/120: val dream 0.13566 (best 0.13191, 0/12 without improvement)  81s
+  lren@0.97g30 seed 2 epoch 26/120: val dream 0.13539 (best 0.13191, 1/12 without improvement)  81s
+  lren@0.97g30 seed 2 epoch 27/120: val dream 0.13424 (best 0.13191, 2/12 without improvement)  81s
+  lren@0.97g30 seed 2 epoch 28/120: val dream 0.13641 (best 0.13191, 3/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 29/120: val dream 0.12795 (best 0.12795, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 30/120: val dream 0.12668 (best 0.12668, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 31/120: val dream 0.14524 (best 0.12668, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 32/120: val dream 0.12672 (best 0.12668, 1/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 33/120: val dream 0.12556 (best 0.12556, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 34/120: val dream 0.12147 (best 0.12147, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 35/120: val dream 0.12257 (best 0.12147, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 36/120: val dream 0.12551 (best 0.12147, 1/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 37/120: val dream 0.12879 (best 0.12147, 2/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 38/120: val dream 0.12952 (best 0.12147, 3/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 39/120: val dream 0.12084 (best 0.12084, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 40/120: val dream 0.12062 (best 0.12062, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 41/120: val dream 0.12618 (best 0.12062, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 42/120: val dream 0.13353 (best 0.12062, 1/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 43/120: val dream 0.12111 (best 0.12062, 2/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 44/120: val dream 0.12333 (best 0.12062, 3/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 45/120: val dream 0.12303 (best 0.12062, 4/12 without improvement)  83s
+  lren@0.97g30 seed 2 epoch 46/120: val dream 0.12202 (best 0.12062, 5/12 without improvement)  80s
+  lren@0.97g30 seed 2 epoch 47/120: val dream 0.11489 (best 0.11489, 0/12 without improvement)  80s
+  lren@0.97g30 seed 2 epoch 48/120: val dream 0.11815 (best 0.11489, 0/12 without improvement)  81s
+  lren@0.97g30 seed 2 epoch 49/120: val dream 0.11953 (best 0.11489, 1/12 without improvement)  87s
+  lren@0.97g30 seed 2 epoch 50/120: val dream 0.11815 (best 0.11489, 2/12 without improvement)  89s
+  lren@0.97g30 seed 2 epoch 51/120: val dream 0.11380 (best 0.11380, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 52/120: val dream 0.12577 (best 0.11380, 0/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 53/120: val dream 0.12093 (best 0.11380, 1/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 54/120: val dream 0.12168 (best 0.11380, 2/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 55/120: val dream 0.11809 (best 0.11380, 3/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 56/120: val dream 0.11757 (best 0.11380, 4/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 57/120: val dream 0.12075 (best 0.11380, 5/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 58/120: val dream 0.11879 (best 0.11380, 6/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 59/120: val dream 0.11931 (best 0.11380, 7/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 60/120: val dream 0.11542 (best 0.11380, 8/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 61/120: val dream 0.11528 (best 0.11380, 9/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 62/120: val dream 0.11833 (best 0.11380, 10/12 without improvement)  88s
+  lren@0.97g30 seed 2 epoch 63/120: val dream 0.11816 (best 0.11380, 11/12 without improvement)  89s
+fit: lren@0.97g30 seed 2: 63 epochs, val NLL -1.707, certificate rho=0.97 L=28.75  (5504s)
+train none__binary__s0: warm start on 48 teacher episodes (26577 decisions): match greedy destination 74%, charge 98%; teacher r_tgt 0.200, peak AoI 330
+train none__binary__s0: warm start validation r_tgt 0.207
+train none__binary__s0: 12/600 episodes  r_tgt 0.201  r_chg 0.430  peak AoI 329  deaths 0.00  charge 2.5 min  (32s)
+train none__binary__s0: 24/600 episodes  r_tgt 0.201  r_chg 0.431  peak AoI 328  deaths 0.00  charge 2.5 min  (32s)
+train none__binary__s0: 36/600 episodes  r_tgt 0.201  r_chg 0.436  peak AoI 327  deaths 0.00  charge 2.7 min  (32s)
+train none__binary__s0: 48/600 episodes  r_tgt 0.202  r_chg 0.439  peak AoI 324  deaths 0.00  charge 2.4 min  (32s)
+train none__binary__s0: 60/600 episodes  r_tgt 0.206  r_chg 0.450  peak AoI 315  deaths 0.00  charge 2.4 min  (60s)  validation 0.208 (best 0.208 at 60)
+train none__binary__s0: 72/600 episodes  r_tgt 0.201  r_chg 0.421  peak AoI 327  deaths 0.00  charge 2.6 min  (32s)
+train none__binary__s0: 84/600 episodes  r_tgt 0.206  r_chg 0.447  peak AoI 322  deaths 0.00  charge 2.2 min  (32s)
+train none__binary__s0: 96/600 episodes  r_tgt 0.207  r_chg 0.455  peak AoI 318  deaths 0.00  charge 2.1 min  (31s)
+train none__binary__s0: 108/600 episodes  r_tgt 0.206  r_chg 0.452  peak AoI 315  deaths 0.00  charge 2.3 min  (32s)
+train none__binary__s0: 120/600 episodes  r_tgt 0.201  r_chg 0.429  peak AoI 325  deaths 0.00  charge 2.2 min  (60s)  validation 0.209 (best 0.209 at 120)
+train none__binary__s0: 132/600 episodes  r_tgt 0.204  r_chg 0.443  peak AoI 330  deaths 0.00  charge 2.2 min  (32s)
+train none__binary__s0: 144/600 episodes  r_tgt 0.202  r_chg 0.432  peak AoI 336  deaths 0.00  charge 2.2 min  (31s)
+train none__binary__s0: 156/600 episodes  r_tgt 0.206  r_chg 0.456  peak AoI 315  deaths 0.00  charge 2.3 min  (32s)
+train none__binary__s0: 168/600 episodes  r_tgt 0.208  r_chg 0.461  peak AoI 314  deaths 0.00  charge 2.3 min  (32s)
+train none__binary__s0: 180/600 episodes  r_tgt 0.208  r_chg 0.452  peak AoI 307  deaths 0.00  charge 2.2 min  (65s)  validation 0.211 (best 0.211 at 180)
+train none__binary__s0: 192/600 episodes  r_tgt 0.207  r_chg 0.454  peak AoI 316  deaths 0.00  charge 2.3 min  (32s)
+train none__binary__s0: 204/600 episodes  r_tgt 0.209  r_chg 0.464  peak AoI 324  deaths 0.00  charge 2.4 min  (32s)
+train none__binary__s0: 216/600 episodes  r_tgt 0.208  r_chg 0.456  peak AoI 315  deaths 0.00  charge 2.3 min  (32s)
+train none__binary__s0: 228/600 episodes  r_tgt 0.205  r_chg 0.445  peak AoI 313  deaths 0.00  charge 2.4 min  (32s)
+train none__binary__s0: 240/600 episodes  r_tgt 0.206  r_chg 0.444  peak AoI 318  deaths 0.00  charge 2.5 min  (60s)  validation 0.212 (best 0.212 at 240)
+train none__binary__s0: 252/600 episodes  r_tgt 0.203  r_chg 0.431  peak AoI 332  deaths 0.00  charge 2.3 min  (32s)
+train none__binary__s0: 264/600 episodes  r_tgt 0.210  r_chg 0.468  peak AoI 312  deaths 0.00  charge 1.9 min  (32s)
+train none__binary__s0: 276/600 episodes  r_tgt 0.212  r_chg 0.474  peak AoI 310  deaths 0.00  charge 1.9 min  (32s)
+train none__binary__s0: 288/600 episodes  r_tgt 0.212  r_chg 0.475  peak AoI 312  deaths 0.00  charge 1.8 min  (36s)
+train none__binary__s0: 300/600 episodes  r_tgt 0.211  r_chg 0.471  peak AoI 315  deaths 0.00  charge 1.9 min  (60s)  validation 0.214 (best 0.214 at 300)
+train none__binary__s0: 312/600 episodes  r_tgt 0.208  r_chg 0.450  peak AoI 321  deaths 0.00  charge 2.0 min  (32s)
+train none__binary__s0: 324/600 episodes  r_tgt 0.209  r_chg 0.460  peak AoI 314  deaths 0.00  charge 1.9 min  (32s)
+train none__binary__s0: 336/600 episodes  r_tgt 0.204  r_chg 0.442  peak AoI 325  deaths 0.00  charge 1.9 min  (32s)
+train none__binary__s0: 348/600 episodes  r_tgt 0.211  r_chg 0.468  peak AoI 309  deaths 0.00  charge 1.7 min  (32s)
+train none__binary__s0: 360/600 episodes  r_tgt 0.214  r_chg 0.481  peak AoI 301  deaths 0.00  charge 1.6 min  (61s)  validation 0.216 (best 0.216 at 360)
+train none__binary__s0: 372/600 episodes  r_tgt 0.210  r_chg 0.468  peak AoI 318  deaths 0.00  charge 1.6 min  (32s)
+train none__binary__s0: 384/600 episodes  r_tgt 0.212  r_chg 0.473  peak AoI 301  deaths 0.00  charge 1.6 min  (32s)
+train none__binary__s0: 396/600 episodes  r_tgt 0.214  r_chg 0.483  peak AoI 308  deaths 0.00  charge 1.5 min  (32s)
+train none__binary__s0: 408/600 episodes  r_tgt 0.213  r_chg 0.480  peak AoI 299  deaths 0.00  charge 1.4 min  (32s)
+train none__binary__s0: 420/600 episodes  r_tgt 0.211  r_chg 0.474  peak AoI 311  deaths 0.00  charge 1.6 min  (61s)  validation 0.219 (best 0.219 at 420)
+train none__binary__s0: 432/600 episodes  r_tgt 0.214  r_chg 0.481  peak AoI 304  deaths 0.00  charge 1.3 min  (35s)
+train none__binary__s0: 444/600 episodes  r_tgt 0.212  r_chg 0.476  peak AoI 306  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 456/600 episodes  r_tgt 0.211  r_chg 0.468  peak AoI 305  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 468/600 episodes  r_tgt 0.212  r_chg 0.471  peak AoI 302  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 480/600 episodes  r_tgt 0.211  r_chg 0.472  peak AoI 310  deaths 0.00  charge 1.3 min  (60s)  validation 0.217 (best 0.219 at 420)
+train none__binary__s0: 492/600 episodes  r_tgt 0.214  r_chg 0.482  peak AoI 302  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 504/600 episodes  r_tgt 0.215  r_chg 0.486  peak AoI 292  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 516/600 episodes  r_tgt 0.216  r_chg 0.496  peak AoI 297  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 528/600 episodes  r_tgt 0.212  r_chg 0.480  peak AoI 309  deaths 0.00  charge 1.2 min  (32s)
+train none__binary__s0: 540/600 episodes  r_tgt 0.215  r_chg 0.490  peak AoI 306  deaths 0.00  charge 1.3 min  (61s)  validation 0.220 (best 0.220 at 540)
+train none__binary__s0: 552/600 episodes  r_tgt 0.213  r_chg 0.477  peak AoI 310  deaths 0.00  charge 1.4 min  (32s)
+train none__binary__s0: 564/600 episodes  r_tgt 0.212  r_chg 0.473  peak AoI 304  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 576/600 episodes  r_tgt 0.215  r_chg 0.485  peak AoI 298  deaths 0.00  charge 1.1 min  (32s)
+train none__binary__s0: 588/600 episodes  r_tgt 0.218  r_chg 0.499  peak AoI 312  deaths 0.00  charge 1.3 min  (32s)
+train none__binary__s0: 600/600 episodes  r_tgt 0.215  r_chg 0.485  peak AoI 311  deaths 0.00  charge 1.2 min  (60s)  validation 0.221 (best 0.221 at 600)
+train none__binary__s0: kept the policy from episode 600 (validation r_tgt 0.221)
+train lstm__binary__s0: warm start on 48 teacher episodes (26577 decisions): match greedy destination 75%, charge 99%; teacher r_tgt 0.200, peak AoI 330
+train lstm__binary__s0: warm start validation r_tgt 0.203
+train lstm__binary__s0: 12/600 episodes  r_tgt 0.199  r_chg 0.419  peak AoI 332  deaths 0.00  charge 2.8 min  (35s)
+train lstm__binary__s0: 24/600 episodes  r_tgt 0.200  r_chg 0.429  peak AoI 330  deaths 0.00  charge 2.5 min  (34s)
+train lstm__binary__s0: 36/600 episodes  r_tgt 0.199  r_chg 0.419  peak AoI 333  deaths 0.00  charge 2.7 min  (35s)
+train lstm__binary__s0: 48/600 episodes  r_tgt 0.201  r_chg 0.428  peak AoI 329  deaths 0.00  charge 2.6 min  (35s)
+train lstm__binary__s0: 60/600 episodes  r_tgt 0.204  r_chg 0.443  peak AoI 322  deaths 0.00  charge 2.7 min  (65s)  validation 0.205 (best 0.205 at 60)
+train lstm__binary__s0: 72/600 episodes  r_tgt 0.200  r_chg 0.424  peak AoI 326  deaths 0.00  charge 2.6 min  (34s)
+train lstm__binary__s0: 84/600 episodes  r_tgt 0.203  r_chg 0.434  peak AoI 326  deaths 0.00  charge 2.6 min  (35s)
+train lstm__binary__s0: 96/600 episodes  r_tgt 0.204  r_chg 0.441  peak AoI 331  deaths 0.00  charge 2.7 min  (34s)
+train lstm__binary__s0: 108/600 episodes  r_tgt 0.206  r_chg 0.451  peak AoI 316  deaths 0.00  charge 2.5 min  (36s)
+train lstm__binary__s0: 120/600 episodes  r_tgt 0.196  r_chg 0.407  peak AoI 337  deaths 0.00  charge 2.5 min  (64s)  validation 0.206 (best 0.206 at 120)
+train lstm__binary__s0: 132/600 episodes  r_tgt 0.203  r_chg 0.437  peak AoI 329  deaths 0.00  charge 2.5 min  (35s)
+train lstm__binary__s0: 144/600 episodes  r_tgt 0.201  r_chg 0.429  peak AoI 328  deaths 0.00  charge 2.3 min  (34s)
+train lstm__binary__s0: 156/600 episodes  r_tgt 0.205  r_chg 0.452  peak AoI 320  deaths 0.00  charge 2.3 min  (35s)
+train lstm__binary__s0: 168/600 episodes  r_tgt 0.206  r_chg 0.448  peak AoI 322  deaths 0.00  charge 2.2 min  (36s)
+train lstm__binary__s0: 180/600 episodes  r_tgt 0.202  r_chg 0.431  peak AoI 328  deaths 0.00  charge 2.2 min  (65s)  validation 0.208 (best 0.208 at 180)
+train lstm__binary__s0: 192/600 episodes  r_tgt 0.205  r_chg 0.444  peak AoI 313  deaths 0.00  charge 2.3 min  (35s)
+train lstm__binary__s0: 204/600 episodes  r_tgt 0.206  r_chg 0.454  peak AoI 324  deaths 0.00  charge 2.3 min  (33s)
+train lstm__binary__s0: 216/600 episodes  r_tgt 0.207  r_chg 0.447  peak AoI 316  deaths 0.00  charge 2.3 min  (35s)
+train lstm__binary__s0: 228/600 episodes  r_tgt 0.201  r_chg 0.431  peak AoI 323  deaths 0.00  charge 2.2 min  (35s)
+train lstm__binary__s0: 240/600 episodes  r_tgt 0.204  r_chg 0.443  peak AoI 322  deaths 0.00  charge 2.1 min  (65s)  validation 0.211 (best 0.211 at 240)
+train lstm__binary__s0: 252/600 episodes  r_tgt 0.204  r_chg 0.439  peak AoI 332  deaths 0.00  charge 2.1 min  (34s)
+train lstm__binary__s0: 264/600 episodes  r_tgt 0.209  r_chg 0.468  peak AoI 310  deaths 0.00  charge 1.8 min  (36s)
+train lstm__binary__s0: 276/600 episodes  r_tgt 0.214  r_chg 0.485  peak AoI 294  deaths 0.00  charge 1.9 min  (36s)
+train lstm__binary__s0: 288/600 episodes  r_tgt 0.211  r_chg 0.473  peak AoI 315  deaths 0.00  charge 1.8 min  (35s)
+train lstm__binary__s0: 300/600 episodes  r_tgt 0.211  r_chg 0.470  peak AoI 314  deaths 0.00  charge 1.9 min  (65s)  validation 0.212 (best 0.212 at 300)
+train lstm__binary__s0: 312/600 episodes  r_tgt 0.206  r_chg 0.442  peak AoI 326  deaths 0.00  charge 1.9 min  (34s)
+train lstm__binary__s0: 324/600 episodes  r_tgt 0.210  r_chg 0.462  peak AoI 309  deaths 0.00  charge 1.9 min  (35s)
+train lstm__binary__s0: 336/600 episodes  r_tgt 0.207  r_chg 0.443  peak AoI 315  deaths 0.00  charge 2.1 min  (35s)
+train lstm__binary__s0: 348/600 episodes  r_tgt 0.209  r_chg 0.457  peak AoI 319  deaths 0.00  charge 1.8 min  (34s)
+train lstm__binary__s0: 360/600 episodes  r_tgt 0.211  r_chg 0.468  peak AoI 314  deaths 0.00  charge 1.8 min  (65s)  validation 0.210 (best 0.212 at 300)
+train lstm__binary__s0: 372/600 episodes  r_tgt 0.210  r_chg 0.466  peak AoI 308  deaths 0.00  charge 1.9 min  (34s)
+train lstm__binary__s0: 384/600 episodes  r_tgt 0.209  r_chg 0.458  peak AoI 306  deaths 0.00  charge 1.8 min  (35s)
+train lstm__binary__s0: 396/600 episodes  r_tgt 0.212  r_chg 0.471  peak AoI 307  deaths 0.00  charge 1.7 min  (35s)
+train lstm__binary__s0: 408/600 episodes  r_tgt 0.212  r_chg 0.473  peak AoI 306  deaths 0.00  charge 1.6 min  (36s)
+train lstm__binary__s0: 420/600 episodes  r_tgt 0.210  r_chg 0.461  peak AoI 306  deaths 0.00  charge 1.9 min  (65s)  validation 0.215 (best 0.215 at 420)
+train lstm__binary__s0: 432/600 episodes  r_tgt 0.213  r_chg 0.475  peak AoI 305  deaths 0.00  charge 1.9 min  (35s)
+train lstm__binary__s0: 444/600 episodes  r_tgt 0.208  r_chg 0.458  peak AoI 325  deaths 0.00  charge 1.9 min  (35s)
+train lstm__binary__s0: 456/600 episodes  r_tgt 0.207  r_chg 0.449  peak AoI 319  deaths 0.00  charge 1.8 min  (35s)
+train lstm__binary__s0: 468/600 episodes  r_tgt 0.210  r_chg 0.464  peak AoI 311  deaths 0.00  charge 1.8 min  (35s)
+train lstm__binary__s0: 480/600 episodes  r_tgt 0.207  r_chg 0.452  peak AoI 317  deaths 0.00  charge 1.7 min  (65s)  validation 0.215 (best 0.215 at 420)
+train lstm__binary__s0: 492/600 episodes  r_tgt 0.211  r_chg 0.471  peak AoI 315  deaths 0.00  charge 1.6 min  (35s)
+train lstm__binary__s0: 504/600 episodes  r_tgt 0.211  r_chg 0.473  peak AoI 300  deaths 0.00  charge 1.6 min  (35s)
+train lstm__binary__s0: 516/600 episodes  r_tgt 0.212  r_chg 0.472  peak AoI 305  deaths 0.00  charge 1.5 min  (35s)
+train lstm__binary__s0: 528/600 episodes  r_tgt 0.211  r_chg 0.473  peak AoI 303  deaths 0.00  charge 1.4 min  (35s)
+train lstm__binary__s0: 540/600 episodes  r_tgt 0.212  r_chg 0.477  peak AoI 311  deaths 0.00  charge 1.3 min  (65s)  validation 0.216 (best 0.216 at 540)
+train lstm__binary__s0: 552/600 episodes  r_tgt 0.209  r_chg 0.469  peak AoI 310  deaths 0.00  charge 1.5 min  (35s)
+train lstm__binary__s0: 564/600 episodes  r_tgt 0.209  r_chg 0.465  peak AoI 316  deaths 0.00  charge 1.4 min  (35s)
+train lstm__binary__s0: 576/600 episodes  r_tgt 0.210  r_chg 0.470  peak AoI 303  deaths 0.00  charge 1.3 min  (36s)
+train lstm__binary__s0: 588/600 episodes  r_tgt 0.214  r_chg 0.481  peak AoI 300  deaths 0.00  charge 1.3 min  (35s)
+train lstm__binary__s0: 600/600 episodes  r_tgt 0.212  r_chg 0.477  peak AoI 308  deaths 0.00  charge 1.2 min  (66s)  validation 0.215 (best 0.216 at 540)
+train lstm__binary__s0: kept the policy from episode 540 (validation r_tgt 0.216)
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Exception in initializer:
+Traceback (most recent call last):
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 242, in _process_worker
+    initializer(*initargs)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 954, in _init_worker
+    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 460, in load_memory
+    m.load_state_dict(d["state"])
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2647, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for LRENMemory:
+	size mismatch for B2: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D12: copying a param with shape torch.Size([256, 97]) from checkpoint, the shape in current model is torch.Size([256, 49]).
+	size mismatch for D22: copying a param with shape torch.Size([16, 97]) from checkpoint, the shape in current model is torch.Size([16, 49]).
+	size mismatch for ema_a: copying a param with shape torch.Size([3]) from checkpoint, the shape in current model is torch.Size([0]).
+	size mismatch for aux.weight: copying a param with shape torch.Size([240, 307]) from checkpoint, the shape in current model is torch.Size([240, 256]).
+Traceback (most recent call last):
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1295, in <module>
+    main()
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1286, in main
+    cmd_train(a, b)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1200, in cmd_train
+    train_one(a, b, mem, charging, seed)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1133, in train_one
+    warm_start(net, a, ex, seed, dev, tag)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1070, in warm_start
+    eps = list(ex.map(_rollout, [(w, a.teacher_soc, False, "teacher") for w in worlds]))
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/process.py", line 642, in _chain_from_iterable_of_lists
+    for element in iterable:
+                   ^^^^^^^^
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/_base.py", line 619, in result_iterator
+    yield _result_or_cancel(fs.pop())
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/_base.py", line 317, in _result_or_cancel
+    return fut.result(timeout)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/_base.py", line 456, in result
+    return self.__get_result()
+           ^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/anaconda3/lib/python3.12/concurrent/futures/_base.py", line 401, in __get_result
+    raise self._exception
+concurrent.futures.process.BrokenProcessPool: A process in the process pool was terminated abruptly while the future was running or pending.
