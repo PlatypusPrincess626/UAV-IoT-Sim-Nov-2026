@@ -66,6 +66,9 @@ def parse(argv=None):
     ap.add_argument("--mem-out", default=None, help="results folder (default <out>/memory)")
     ap.add_argument("--k-token", type=int, default=8, help="token latent size (8 = 64 bits)")
     ap.add_argument("--k-map", type=int, default=32, help="map latent size (32 = 256 bits)")
+    ap.add_argument("--latent-bits", type=int, default=8, choices=(4, 8, 32),
+                    help="bits per latent dimension sent and fed to M (8 = the default uniform quantiser; 32 = float, "
+                         "no quantisation). Bytes per token = k_token x bits / 8")
     ap.add_argument("--linear-maps", nargs="+", default=None, choices=V.MAP_METHODS)
     ap.add_argument("--seeds", type=int, default=9)
     ap.add_argument("--hidden", type=int, default=256, help="LSTM units (World Models: 256)")
@@ -87,10 +90,13 @@ def parse(argv=None):
                     help="sequences per GPU batch in evaluation and dream rollouts (lower it if the GPU runs out of memory)")
     ap.add_argument("--controls", action=argparse.BooleanOptionalAction, default=True,
                     help="also run vae_sampled and the best linear configuration with matched noise")
+    ap.add_argument("--diamond", action="store_true",
+                    help="also run M on DIAMOND's diffusion model as V (token and map; VAE_test.py diamond)")
     ap.add_argument("--device", default="auto")
     a, rest = ap.parse_known_args(argv)
     b = V.parse(["run", "--out", a.out, "--device", a.device] + rest)   # VAE_test settings for V training
     a.mem_out = a.mem_out or os.path.join(a.out, "memory")
+    Frozen.bits = a.latent_bits
     return a, b
 
 
@@ -159,9 +165,11 @@ def load_sequences(a, b):
 # ----------------------------------------------------------------------------------------------
 class Frozen:
     """Encoder + decoder + 8-bit quantiser, fitted on training data only."""
+    bits = 8                                             # set from --latent-bits
+
     def __init__(self, comp, Xtr):
         self.c = comp
-        self.q = V.Quantizer().fit(comp.encode(Xtr))
+        self.q = V.Quantizer().fit(comp.encode(Xtr), bits=Frozen.bits)
 
     def enc(self, X):
         return self.q(self.c.encode(X))
@@ -186,7 +194,7 @@ def noise_ratio(comp, X):
 
 def vision_pair(kind, seed, a, b, ch, mp, cache):
     """kind = 'vae' or a map method name (token side is PCA)."""
-    key = (kind, seed if kind == "vae" else 0)
+    key = (kind, seed if kind in ("vae", "diamond") else 0)
     if key in cache:
         return cache[key]
     (Xtr, Ytr, _), (Xva, _), _ = ch
@@ -199,6 +207,12 @@ def vision_pair(kind, seed, a, b, ch, mp, cache):
         mapc = Frozen(V.neural("map", "vae", a.k_map, seed, b).fit(Mtr, Mytr, Mva), Mtr)
         b.max_epochs = e0
         cache[("vae-ratio", seed)] = (noise_ratio(tok.c, Xtr), noise_ratio(mapc.c, Mtr))
+    elif kind == "diamond":                       # DIAMOND's diffusion model (VAE_test.diamond) for token and map
+        tok = Frozen(V.neural("ch", "diamond", a.k_token, seed, b).fit(Xtr, Ytr, Xva), Xtr)
+        e0 = b.max_epochs
+        b.max_epochs = a.map_max_epochs or e0
+        mapc = Frozen(V.neural("map", "diamond", a.k_map, seed, b).fit(Mtr, Mytr, Mva), Mtr)
+        b.max_epochs = e0
     else:
         if ("pca-token",) not in cache:
             cache[("pca-token",)] = Frozen(V.PCAComp(a.k_token).fit(Xtr), Xtr)
@@ -356,6 +370,8 @@ def evaluate(m, split, tok, zstats, a, b, dreams=True):
 def config_name(kind, mode):
     if kind == "vae":
         return "vae_sampled" if mode == "sampled" else "vae"
+    if kind == "diamond":
+        return "diamond"
     return f"pca+{kind}" + ("+noise" if mode == "noise" else "")
 
 
@@ -390,7 +406,7 @@ def run_config(kind, seed, a, b, ch, mp, S, cache, mode="clean"):
         noise = (tsd, msd_)
     m = train_memory(seed, D, a, b, noise)
     row = dict(config=config_name(kind, mode), seed=seed, k_token=a.k_token, k_map=a.k_map,
-               bits=8 * (a.k_token + a.k_map), epochs=m.epochs, val_nll=m.val_nll,
+               bits=getattr(a, 'latent_bits', 8) * (a.k_token + a.k_map), epochs=m.epochs, val_nll=m.val_nll,
                noise_token=float(np.mean(noise[0])) if noise is not None else 0.0,
                noise_map=float(np.mean(noise[1])) if noise is not None else 0.0)
     feats = {}
@@ -428,7 +444,7 @@ def cmd_run(a, b):
     V.resolve_device(b)
     os.makedirs(a.mem_out, exist_ok=True)
     V.check_config(os.path.join(a.mem_out, "memory_config.json"), argparse.Namespace(**{**vars(b), **vars(a)}),
-                   ("k_token", "k_map", "hidden", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr",
+                   ("k_token", "k_map", "latent_bits", "hidden", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr",
                     "dock_m", "rollout", "map_max_train", "map_max_epochs", "max_train", "max_epochs", "patience", "max_seqs",
                     "token_every", "history", "history_stride", "z_clip", "beta", "kl_tol"), "memory results")
     linear = a.linear_maps or default_linear(a)
@@ -450,7 +466,7 @@ def cmd_run(a, b):
         done = set(zip(old.config, old.seed))
     cache = {}
     for seed in range(a.seeds):
-        jobs = [(k, "clean") for k in linear + ["vae"]]
+        jobs = [(k, "clean") for k in linear + ["vae"] + (["diamond"] if a.diamond else [])]
         if a.controls:
             jobs += [("vae", "sampled"), (linear[0], "noise")]
         for kind, mode in jobs:
@@ -465,7 +481,7 @@ def cmd_run(a, b):
                     pd.concat([prev, new], ignore_index=True).to_csv(path, index=False)
                     continue
             new.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
-        cache = {k: v for k, v in cache.items() if k[0] not in ("vae", "vae-ratio")}       # VAE seeds are not reused
+        cache = {k: v for k, v in cache.items() if k[0] not in ("vae", "vae-ratio", "diamond")}       # VAE seeds are not reused
     meta = dict(linear=linear, onset={sp: S[sp]["onset"] for sp in S},
                 sequences={sp: int(len(S[sp]["X"])) for sp in S}, steps=int(S["train"]["X"].shape[1]))
     pd.Series(meta).to_json(os.path.join(a.mem_out, "memory_meta.json"))

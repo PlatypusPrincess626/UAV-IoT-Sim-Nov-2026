@@ -137,16 +137,24 @@ BASELINES = ("greedy", "greedy_heard", "random", "rotation")
 ORACLE = "oracle+"                                         # arm prefix: the privileged upper-bound controller
 DEFAULT_MEMORIES = ["none", "lstm", "lstm_diss@0.97", "ren@0.97", "attn", "lren@0.97g30", "lren@0.97g100"]
 TRAIN_WORLD_BASE, VAL_WORLD_BASE, EVAL_WORLD_BASE = 200_000, 800_000, 900_000   # data: seed_base (1000) + episode
+
+
+def train_base(seed):
+    """Training worlds of controller seed s. Seeds 0-5 keep the original 200,000 + s x 100,000; from seed 6 that
+    rule would run into the validation (800,000) and evaluation (900,000) worlds, so seeds 6+ start at 2,000,000."""
+    return TRAIN_WORLD_BASE + seed * 100_000 if seed < 6 else 2_000_000 + seed * 100_000
 AOI_SAT = 120.0                                            # Eq. (19): AoI_sat
 METRICS = ["r_tgt", "r_chg", "peak_aoi", "avg_aoi", "data_mb", "deaths", "ugv_out_min", "ugv_drain_min", "sensor_out", "diversions",
            "decisions", "charge_min", "ms_decision", "ms_wm_step"]
 CTRL_KEYS = ("k_token", "k_map", "linear_map", "h_dim", "warm_start", "bc_episodes", "bc_epochs", "teacher_soc",
              "ugv_penalty", "credit", "gamma", "lam", "clip", "ppo_epochs", "minibatch", "lr", "ent", "vcoef",
-             "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch")
+             "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch",
+             "chg_energy", "oracle_intent", "mem_seeds")
 MEM_KEYS = ("hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim", "attn_heads", "attn_layers", "attn_c",
             "penalty", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr", "dock_m", "map_max_train",
             "lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse", "lren_dream",
-            "lren_dream_w", "lren_select", "lren_init", "lren_ema", "token_every", "history",
+            "lren_dream_w", "lren_select", "lren_init", "lren_ema", "rssm_deter", "rssm_groups", "rssm_classes",
+            "rssm_free", "token_every", "history",
             "history_stride", "z_clip")
 
 
@@ -194,6 +202,19 @@ def parse(argv=None):
     p.add_argument("--near-ch", default="0",
                    help="destinations a UAV may choose: its N nearest chargers (an integer), 'auto' = ceil(7 x "
                         "chargers per UAV), 0 = all chargers. The world model still tracks every charger")
+    p.add_argument("--chg-energy", choices=("raw", "need"), default="raw",
+                   help="energy term of the charge head's training reward (the battery level B_uav each minute, "
+                        "Eq. 20): raw = as in the paper (with many UAVs it outweighs the per-UAV AoI terms and the "
+                        "charge head learns to sit on chargers); need = capped at the level the next leg needs "
+                        "(--teacher-soc after the leg), so battery above that earns nothing more. Reported r_chg is "
+                        "always the raw value")
+    p.add_argument("--oracle-intent", choices=("fresh", "expire"), default="fresh",
+                   help="oracle arms: fresh = every true destination counts as just heard (the original rule, which "
+                        "over-excludes chargers with large fleets); expire = a destination ages from when it was chosen, "
+                        "with the same --intent-min expiry as heard ones")
+    p.add_argument("--mem-seeds", type=int, default=0,
+                   help="memory fits shared by the controller seeds: controller seed s uses memory seed s mod N. "
+                        "0 = one memory fit per controller seed (default)")
     p.add_argument("--dest-max-train", type=int, default=300_000, help="pairs for the destination predictor")
     p.add_argument("--quick", action="store_true", help="tiny settings to check the pipeline end to end")
     a, rest = ap.parse_known_args(argv)
@@ -210,7 +231,16 @@ def parse(argv=None):
         a.max_train, a.max_eval, a.map_max_train = 5000, 5000, 3000
         b.max_train, b.max_eval = 5000, 5000
     world_settings(a, b)
+    b.chg_energy, b.teacher_soc_need, b.oracle_intent = a.chg_energy, a.teacher_soc, a.oracle_intent
     return a, b
+
+
+def mem_seed(a, seed):
+    return seed % a.mem_seeds if getattr(a, "mem_seeds", 0) else seed
+
+
+def n_mem_seeds(a):
+    return min(a.seeds, a.mem_seeds) if getattr(a, "mem_seeds", 0) else a.seeds
 
 
 def world_settings(a, b):
@@ -239,14 +269,14 @@ def cmd_fit(a, b):
     mdir = os.path.join(a.ctrl_out, "models")
     os.makedirs(mdir, exist_ok=True)
     V.check_config(os.path.join(a.ctrl_out, "fit_config.json"), argparse.Namespace(**{**vars(b), **vars(a)}),
-                   ("k_token", "k_map", "linear_map") + MEM_KEYS, "fitted V and M")
+                   ("k_token", "k_map", "linear_map", "latent_bits") + MEM_KEYS, "fitted V and M")
     mems = list(dict.fromkeys(base_arm(m) for m in a.memories if base_arm(m) != "none"))
-    todo = [(m, s) for m in mems for s in range(a.seeds)
+    missing = [(m, s) for m in mems for s in range(n_mem_seeds(a))
             if not os.path.exists(os.path.join(mdir, f"mem_{m}_s{s}.pt"))]
-    backfill = [(m, s) for m in mems for s in range(a.seeds) if (m, s) not in todo and
+    backfill = [(m, s) for m in mems for s in range(n_mem_seeds(a)) if (m, s) not in missing and
                 "h_pc" not in torch.load(os.path.join(mdir, f"mem_{m}_s{s}.pt"), weights_only=False)]
     vpath = os.path.join(mdir, "vision.pkl")
-    if not todo and not backfill and os.path.exists(vpath) and os.path.exists(os.path.join(mdir, "dest.pt")):
+    if not missing and not backfill and os.path.exists(vpath) and os.path.exists(os.path.join(mdir, "dest.pt")):
         print("fit: V and every M already fitted", flush=True)
         return
     lin = a.linear_map or M.default_linear(a)[0]
@@ -280,7 +310,7 @@ def cmd_fit(a, b):
         d.update(h_stats(m, D))
         torch.save(d, f)
         print(f"fit: {mem} seed {seed}: memory-state principal components added", flush=True)
-    for mem, seed in todo:
+    for mem, seed in missing:
         t0 = time.time()
         m = L.train(mem, seed, D, a, b)
         cert = m.certificate() if hasattr(m, "certificate") else (float("nan"),) * 3
@@ -450,7 +480,8 @@ def h_width(a, mem, seed):
     mem = base_arm(mem)
     if mem == "none":
         return 0
-    n = len(torch.load(os.path.join(a.ctrl_out, "models", f"mem_{mem}_s{seed}.pt"), weights_only=False)["h_mu"])
+    n = len(torch.load(os.path.join(a.ctrl_out, "models", f"mem_{mem}_s{mem_seed(a, seed)}.pt"),
+                       weights_only=False)["h_mu"])
     return min(a.h_dim, n) if a.h_dim > 0 else n
 
 
@@ -762,9 +793,15 @@ class OracleKnowledge(V.UAVKnowledge):
         P, A = s.own_aoi(age)
         s.estP, s.estA = np.repeat(P.min(0)[None], U, 0), np.repeat(A.min(0)[None], U, 0)
         s.rel_peak, s.rel_avg = s.estP.copy(), s.estA.copy()
+        if not hasattr(s, "_chosen_t"):
+            s._chosen, s._chosen_t = np.full(U, -2), np.zeros(U)
+        expire = getattr(s, "expire", False)
         for j, u in enumerate(s.uavs):
-            s.intent[:, j] = u.targetHead.cluster_num if (not dead[j] and u.targetHead is not None) else -1
-            s.intent_t[:, j] = t
+            d = u.targetHead.cluster_num if (not dead[j] and u.targetHead is not None) else -1
+            if d != s._chosen[j]:
+                s._chosen[j], s._chosen_t[j] = d, t
+            s.intent[:, j] = d
+            s.intent_t[:, j] = s._chosen_t[j] if expire else t      # expire: ages from when it was chosen
             s.kpos[:, j] = (u.id_x, u.id_y)
             s.kbatt[:, j] = u.state[0][2]
         s.adj[:] = ~np.eye(U, dtype=bool) & ~dead[None, :] & ~dead[:, None]
@@ -831,6 +868,9 @@ def run_world(world_seed, b, agent, wm=None, oracle=False):
     charger_m = np.array([getattr(ch, "charger_m", 0.0) for ch in chs], np.float32)
     t_ref = [0]
     know = (OracleKnowledge if oracle else V.UAVKnowledge)(env, chs, uavs, T, b.uav_alt, b.plora_m, b.intent_min)
+    know.expire = getattr(b, "oracle_intent", "fresh") == "expire"
+    need_mode = getattr(b, "chg_energy", "raw") == "need"
+    r_chg_tr = np.zeros((U, T))                # the energy term the charge head trains on (raw or need-capped)
     if wm is not None:
         wm.start(env, chs, uavs, info["doy"], T, cluster_size, charger_m, len(V.CH_FEATS))
     if isinstance(agent, CtrlAgent):
@@ -874,6 +914,17 @@ def run_world(world_seed, b, agent, wm=None, oracle=False):
                 died_at[i] = t
                 continue
             r_chg[i, t] = min(max(rc, 0.0), 1.0)
+            r_chg_tr[i, t] = r_chg[i, t]
+            if need_mode and r_chg[i, t] > 0:
+                # The paper's energy term is the battery level B_uav every minute. "need" caps it at the level the
+                # UAV's next leg needs (--teacher-soc after the leg, as the teacher charges): battery held above that,
+                # e.g. by sitting on a charger, earns nothing more, while running below it still costs.
+                com = getattr(agent, "commit", {}).get(id(u))
+                leg = 0.0
+                if com is not None and com.get("dest") is not None:
+                    dc = chs[com["dest"]]
+                    leg = ablation.minutes_pct(ablation.leg_minutes(math.hypot(dc.id_x - u.id_x, dc.id_y - u.id_y)))
+                r_chg_tr[i, t] = min(r_chg[i, t], min(b.teacher_soc_need + CFG.tour_margin * leg, 100.0) / 100.0)
             if u.seek_charge and not seek[i]:
                 diversions += 1
             seek[i] = u.seek_charge
@@ -917,7 +968,8 @@ def run_world(world_seed, b, agent, wm=None, oracle=False):
                 d_aoi[i, t] = 0.25 * (r_peak - p_i) + 0.25 * (r_avg - a_i)
         else:
             d_tgt[0, t], d_aoi[0, t] = r_tgt[t], 0.25 * (r_peak + r_avg)
-        d_chg = d_aoi[:, t] + 0.5 * r_chg[:, t]
+        d_chg = d_aoi[:, t] + 0.5 * r_chg_tr[:, t]
+        r_chg_tr[:, t] = np.where(dead, 0.0, 0.25 * r_peak + 0.25 * r_avg + 0.5 * r_chg_tr[:, t])
         r_chg[:, t] = np.where(dead, 0.0, 0.25 * r_peak + 0.25 * r_avg + 0.5 * r_chg[:, t])
         d_aoi[:, t] = np.where(dead, 0.0, d_chg)
         peak_t[t], avg_t[t] = peaks.max(), avgs.mean()
@@ -927,15 +979,17 @@ def run_world(world_seed, b, agent, wm=None, oracle=False):
             dk = np.array([u.target.cluster_num if (not dead[i] and u.target is not None and u.target.type == 2
                                                     and u.h == 0) else -1 for i, u in enumerate(uavs)])
             wm.minute(t, know.obs(t), (know.ref > -10_000.0) | is_base[None], np.array([(u.id_x, u.id_y) for u in uavs], np.float32), soc, dk)
-    n_dec = len(agent.records) if isinstance(agent, CtrlAgent) else 0
+    ctrl = isinstance(agent, CtrlAgent)
+    n_dec = len(agent.records) if ctrl else int(getattr(agent, "n_decisions", 0))
     met = dict(r_tgt=r_tgt.mean(), r_chg=r_chg.mean(), peak_aoi=peak_t.mean(), avg_aoi=avg_t.mean(),
                data_mb=sum(u.state[0][1] for u in uavs) / 1e6, deaths=int(dead.sum()),
                ugv_out_min=float(ugv_out), ugv_drain_min=float(drain.sum()), sensor_out=sens_out / (S * T), diversions=diversions, decisions=n_dec,
-               charge_min=float(np.mean([r["minutes"] for r in agent.records])) if n_dec else float("nan"),
+               charge_min=float(np.mean([r["minutes"] for r in agent.records])) if ctrl and n_dec else float("nan"),
                ms_decision=1e3 * agent.dec_time / max(n_dec, 1) if n_dec else float("nan"),
                ms_wm_step=1e3 * wm.wm_time / max(wm.wm_steps, 1) if wm is not None and wm.mem is not None else float("nan"),
                n_chargers=K, n_ugv=int((~is_base).sum()))
-    return dict(r_tgt=r_tgt, r_chg=r_chg, d_tgt=d_tgt, d_chg=d_aoi, drain=drain, died_at=died_at, records=getattr(agent, "records", []), metrics=met)
+    return dict(r_tgt=r_tgt, r_chg=r_chg, r_chg_tr=r_chg_tr, d_tgt=d_tgt, d_chg=d_aoi, drain=drain, died_at=died_at,
+                records=getattr(agent, "records", []), metrics=met)
 
 
 # ==============================================================================================
@@ -989,7 +1043,8 @@ def _rollout(job):
 def pool(a, mem, seed, charging, b):
     import multiprocessing as mp
     return ProcessPoolExecutor(a.workers, mp_context=mp.get_context("spawn"), initializer=_init_worker,
-                               initargs=(a.ctrl_out, mem, seed, charging, b, a.ctrl_hidden, a.h_dim, a.near_ch))
+                               initargs=(a.ctrl_out, mem, mem_seed(a, seed), charging, b, a.ctrl_hidden, a.h_dim,
+                                         a.near_ch))
 
 
 # ==============================================================================================
@@ -1012,7 +1067,7 @@ def advantages(ep, a):
             if a.credit == "difference":
                 rt, rc = ep["d_tgt"][u, t0:t1], ep["d_chg"][u, t0:t1]
             else:
-                rt, rc = ep["r_tgt"][t0:t1], ep["r_chg"][u, t0:t1]
+                rt, rc = ep["r_tgt"][t0:t1], ep["r_chg_tr"][u, t0:t1]
             rc = rc - a.ugv_penalty * ep["drain"][u, t0:t1]
             Rs.append((1 - g) * np.array([(w * rt).sum(), (w * rc).sum()]))
             Ds.append(g ** (t1 - t0) if k + 1 < len(rs) else 0.0)
@@ -1071,7 +1126,7 @@ def ppo_update(net, opt, rows, a, dev):
 
 def warm_start(net, a, ex, seed, dev, tag):
     """Imitate the teacher (greedy destination, reserve-rule charge) and fit the values to its returns."""
-    worlds = [TRAIN_WORLD_BASE + seed * 100_000 + 90_000 + i for i in range(a.bc_episodes)]
+    worlds = [train_base(seed) + 90_000 + i for i in range(a.bc_episodes)]
     eps = list(ex.map(_rollout, [(w, a.teacher_soc, False, "teacher") for w in worlds]))
     rows = [r for ep in eps for r in advantages(ep, a)]
     B = batch_tensors(rows, dev)
@@ -1144,7 +1199,7 @@ def train_one(a, b, mem, charging, seed):
         while done < a.train_episodes:
             t0 = time.time()
             n = min(a.episodes_per_iter, a.train_episodes - done)
-            worlds = [TRAIN_WORLD_BASE + seed * 100_000 + done + i for i in range(n)]
+            worlds = [train_base(seed) + done + i for i in range(n)]
             eps = list(ex.map(_rollout, [(wd, weights(), True, "ctrl") for wd in worlds]))
             rows = [r for ep in eps for r in advantages(ep, a)]
             net.train()
@@ -1195,9 +1250,44 @@ def force_clear(a):
                 print(f"--force: removed {int(drop.sum())} rows from {f} (backup {f}.bak)", flush=True)
 
 
+def code_hash():
+    """md5 of this folder's pipeline code (the run manifest's version stamp; no git needed)."""
+    import hashlib
+    h = hashlib.md5()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in sorted(["VAE_test.py", "Mem_test.py", "Lyap_test.py", "Ctrl_test.py", "rssm.py", "Dreamer_test.py"] +
+                    [os.path.join("sim_mods", x) for x in os.listdir(os.path.join(here, "sim_mods")) if x.endswith(".py")]):
+        p = os.path.join(here, f)
+        if os.path.exists(p):
+            h.update(open(p, "rb").read())
+    return h.hexdigest()[:10]
+
+
+def write_manifest(a, b):
+    """manifest.json: the farm and the settings that make two controller folders comparable. Paired comparisons
+    only ever run inside one folder (same data, same worlds); Sweep.py's collation refuses to pair across farms."""
+    import json
+    keys = ("area_km2", "sensors", "uavs", "max_ch", "scale", "ch_scale", "satellite_docks", "woodlot_frac",
+            "tree_cover", "hedgerow_m", "plora_m", "intent_min", "uav_alt", "knowledge")
+    m = {k: (list(getattr(b, k)) if isinstance(getattr(b, k, None), tuple) else getattr(b, k, None)) for k in keys}
+    m["shade"] = "none" if not any(m.get(k) and (max(m[k]) if isinstance(m[k], list) else m[k]) > 0
+                                   for k in ("woodlot_frac", "tree_cover", "hedgerow_m")) else "trees"
+    m.update(data=os.path.abspath(a.out), ctrl_out=os.path.abspath(a.ctrl_out), code=code_hash(),
+             chg_energy=a.chg_energy, oracle_intent=a.oracle_intent, mem_seeds=a.mem_seeds, near_ch=a.near_ch,
+             latent_bits=getattr(a, "latent_bits", 8), train_episodes=a.train_episodes, minibatch=a.minibatch)
+    p = os.path.join(a.ctrl_out, "manifest.json")
+    old = json.load(open(p)) if os.path.exists(p) else {}
+    if old.get("code") and old["code"] != m["code"]:
+        m["code_history"] = sorted(set(old.get("code_history", [old["code"]]) + [m["code"]]))
+    json.dump(m, open(p, "w"), indent=1)
+    print(f"manifest: {m['area_km2']:g} km^2, {m['uavs']} UAVs, docks {m['satellite_docks']}, shade {m['shade']}, "
+          f"charge reward {m['chg_energy']}, code {m['code']}", flush=True)
+
+
 def cmd_train(a, b):
     V.resolve_device(b)
     os.makedirs(a.ctrl_out, exist_ok=True)
+    write_manifest(a, b)
     V.check_config(os.path.join(a.ctrl_out, "ctrl_config.json"), a, CTRL_KEYS, "controller results")
     for seed in range(a.seeds):
         for mem in a.memories:
@@ -1218,12 +1308,12 @@ def cmd_eval(a, b):
     jobs = [(k, "dynamic", -1) for k in a.baselines]
     jobs += [(m, c, s) for s in range(a.seeds) for m in a.memories for c in a.charging]
     for mem, charging, seed in jobs:
-        todo = [w for w in worlds if (mem, charging, seed, w) not in have]
-        if not todo:
+        missing = [w for w in worlds if (mem, charging, seed, w) not in have]
+        if not missing:
             continue
         if mem in BASELINES:
             with pool(a, None, 0, charging, b) as ex:
-                outs = list(ex.map(_rollout, [(w, None, False, mem) for w in todo]))
+                outs = list(ex.map(_rollout, [(w, None, False, mem) for w in missing]))
         else:
             f = os.path.join(a.ctrl_out, "ctrl", arm_tag(mem, charging, seed) + ".pt")
             if not os.path.exists(f):
@@ -1231,7 +1321,7 @@ def cmd_eval(a, b):
                 continue
             w = {k: v.cpu().numpy() for k, v in torch.load(f, weights_only=False)["net"].items()}
             with pool(a, mem, seed, charging, b) as ex:
-                outs = list(ex.map(_rollout, [(wd, w, False, "ctrl") for wd in todo]))
+                outs = list(ex.map(_rollout, [(wd, w, False, "ctrl") for wd in missing]))
         for o in outs:
             L.append(path, dict(arm=mem, charging=charging, seed=seed, world=o["world"], **o["metrics"]))
         m = pd.DataFrame([o["metrics"] for o in outs]).mean(numeric_only=True)

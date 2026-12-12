@@ -1,0 +1,175 @@
+"""
+File: sweep_plan.py
+Description: The reduced ablation as a list of steps for sweep.py. Edit here, not in sweep.py.
+
+Each step is a dict:
+  id       unique name (also the log file name); steps run in the order listed
+  cmd      the command, as a list; {root}, {workers}, {device} and the names in VARS are filled in
+  after    ids that must have finished first (a failed or skipped step skips the steps after it)
+  when     optional function(root) -> (run?, reason): decides at run time (e.g. from a screen's verdict)
+  hours    rough machine-hours on the 16-worker GPU machine, for --list
+  note     one line shown by --list
+
+Blocks (the plan doc's "Runs still required"; order = the doc's order):
+  screen    scripted baselines at the factors' extremes, TOST verdicts (Screen.py)
+  dense     400 km^2 constant density, charge-reward fix, 9 seeds none / LSTM / LREN
+  bal400    400 km^2 balanced (the reference cell), 9 seeds none / LREN, 3 seeds LSTM, oracle
+  bal120    120 km^2 balanced, same arms
+  a36       36 km^2 (both fleet rules give 6 UAVs), same arms
+  check     PPO checks, only for factors the screens call FACTOR
+  offline   V and M offline tests at the reference cell: token size, latent bits, gamma
+  sota      DreamerV3 RSSM (M arm + PPO on it), the whole DreamerV3 agent, DIAMOND as V
+
+Seeds: 9 memory fits for 9 controller seeds (one each), as asked; --mem-seeds 3 would share 3 fits instead.
+Every new collection is at 0 % shade (--foliage none), the ablation's reference. Earlier folders (default foliage,
+raw charge reward) are not reused: they stay as the "before" points of the charge-reward fix.
+"""
+
+VARS = dict(
+    # V and M: PCA token k16 + DCT map k32 (defaults), LREN recipe D
+    FIXD="--lren-mse 10 --lren-select dream --lren-init slow --lren-dream 12 --lren-ema 6 12 36",
+    LREN="lren@0.97g30",
+    # C: candidate set auto, 600 PPO episodes, charge-reward fix, oracle claims expire like heard ones
+    CTRL="--k-token 16 --near-ch auto --train-episodes 600 --chg-energy need --oracle-intent expire",
+    SHADE="--foliage none",
+    BAL="--scale sqrt --ch-scale sqrt",
+    DENSE="--scale density",
+)
+
+CELLS = {  # id: (data folder under root, area, fleet flags, minibatch)
+    "dense": ("ab_400_dense", 400, "{DENSE}", 2048),
+    "bal400": ("ab_400_bal", 400, "{BAL}", 256),
+    "bal120": ("ab_120_bal", 120, "{BAL}", 256),
+    "a36": ("ab_36", 36, "", 256),
+}
+SEEDS_MAIN = 9                     # none and LREN
+SEEDS_LSTM = {"dense": 9}          # LSTM: 9 on the dense farm, 3 elsewhere
+SEEDS_ORACLE = 3
+
+
+def _split(s):
+    return s.split()
+
+
+def cell_steps(cid):
+    folder, area, fleet, mb = CELLS[cid]
+    d = "{root}/" + folder
+    world = f"--area-km2 {area} {fleet} {{SHADE}}"
+    lstm = SEEDS_LSTM.get(cid, 3)
+    ctrl = f"python Ctrl_test.py all --out {d} {{CTRL}} {{FIXD}} --minibatch {mb} --workers {{workers}} --device {{device}}"
+    big = area >= 400
+    return [
+        dict(id=f"{cid}.collect", hours=6 if big else 2, note=f"collect {area} km^2 + V tests (PCA vs VAE)",
+             cmd=_split(f"python VAE_test.py all --out {d} {world} --workers {{workers}}")),
+        dict(id=f"{cid}.mem", after=[f"{cid}.collect"], hours=1, note="memory tests (Mem_test)",
+             cmd=_split(f"python Mem_test.py all --out {d} --k-token 16 --device {{device}}")),
+        dict(id=f"{cid}.lyap", after=[f"{cid}.collect"], hours=5 if big else 2,
+             note="LSTM vs LREN-D: dreams, memory content, certificates (3 seeds)",
+             cmd=_split(f"python Lyap_test.py all --out {d} --lyap-out {d}/lyap_fixD --k-token 16 --seeds 3 "
+                        f"--arms lstm lren --gammas 30 {{FIXD}} --device {{device}}")),
+        dict(id=f"{cid}.ctrl", after=[f"{cid}.collect"], hours=(30 if cid == "dense" else 8 if big else 4),
+             note=f"PPO: none + LREN, {SEEDS_MAIN} seeds (9 memory fits)",
+             cmd=_split(f"{ctrl} --seeds {SEEDS_MAIN} --memories none {{LREN}}")),
+        dict(id=f"{cid}.ctrl_lstm", after=[f"{cid}.ctrl"], hours=(18 if cid == "dense" else 3 if big else 1),
+             note=f"PPO: LSTM, {lstm} seeds",
+             cmd=_split(f"{ctrl} --seeds {lstm} --memories lstm")),
+        dict(id=f"{cid}.ctrl_oracle", after=[f"{cid}.ctrl"], hours=2 if big else 1,
+             note=f"PPO upper bound: oracle+none, {SEEDS_ORACLE} seeds",
+             cmd=_split(f"{ctrl} --seeds {SEEDS_ORACLE} --memories oracle+none")),
+    ]
+
+
+def screen_verdict(root, out, factor):
+    import os
+    import pandas as pd
+    p = os.path.join(root, out, "screen_verdict.csv")
+    if not os.path.exists(p):
+        return None
+    v = pd.read_csv(p)
+    v = v[v.factor == factor]
+    return None if v.empty else str(v.verdict.iloc[0])
+
+
+def check_when(out, factor):
+    def f(root):
+        v = screen_verdict(root, out, factor)
+        if v is None:
+            return False, f"no screen verdict for {factor} yet"
+        if v.startswith("NON-FACTOR"):
+            return False, f"{factor} is a non-factor: no PPO check needed"
+        if v.startswith("INCONCLUSIVE"):
+            return False, f"{factor} screen inconclusive: rerun the screen with more --worlds first"
+        return True, f"{factor} is a factor: PPO check at its high extreme"
+    return f
+
+
+SCREEN = "python Screen.py --out {root}/screen_%s --area %s --fleet %s --workers {workers}"
+CHECKS = {  # factor: world flags of its high extreme (the reference cell otherwise)
+    "shade": "--foliage dense",
+    "docks": "--foliage none --dock-grid-km 5",
+    "plora": "--foliage none --plora-m 10000",
+    "intent": "--foliage none --intent-min 60",
+}
+
+STEPS = []
+# 1. screens (no learning): the four plan factors at the reference cell, docks at every size, docks' middle level
+STEPS += [
+    dict(id="screen.400bal", hours=4, note="shade, docks (0 / 2 / grid), PLoRa, intent at 400 km^2 balanced (TOST)",
+         cmd=_split(SCREEN % ("400", 400, "balanced") + " --factors shade docks docks2 plora intent")),
+    dict(id="screen.400dense", hours=4, note="the same factors on the dense farm",
+         cmd=_split(SCREEN % ("400dense", 400, "density") + " --factors shade docks docks2 plora intent")),
+    dict(id="screen.120docks", hours=1, note="docks at 120 km^2",
+         cmd=_split(SCREEN % ("120", 120, "balanced") + " --factors docks")),
+    dict(id="screen.36docks", hours=0.5, note="docks at 36 km^2 (5 km grid = farmhouse only; uses a 3 km grid)",
+         cmd=_split(SCREEN % ("36", 36, "balanced") + " --factors docks --dock-grid-km 3")),
+]
+# 2-5. core cells, in the doc's order
+for c in ("dense", "bal400", "bal120", "a36"):
+    STEPS += cell_steps(c)
+# 6. PPO checks for factors the 400 km^2 screen calls FACTOR (none + LREN, 3 seeds, new collection)
+for f, flags in CHECKS.items():
+    d = "{root}/ab_400_bal_" + f
+    STEPS += [
+        dict(id=f"check.{f}.collect", after=["screen.400bal"], when=check_when("screen_400", f), hours=6,
+             note=f"collect 400 km^2 balanced at {f}'s high extreme (only if {f} is a factor)",
+             cmd=_split(f"python VAE_test.py collect --out {d} --area-km2 400 {{BAL}} {flags} --workers {{workers}}")),
+        dict(id=f"check.{f}.ctrl", after=[f"check.{f}.collect"], when=check_when("screen_400", f), hours=5,
+             note=f"PPO none + LREN, 3 seeds at {f}'s high extreme",
+             cmd=_split(f"python Ctrl_test.py all --out {d} {{CTRL}} {{FIXD}} --minibatch 256 --workers {{workers}} "
+                        f"--device {{device}} --seeds 3 --memories none {{LREN}}")),
+    ]
+# 7. V and M offline at the reference cell (reuse its collection)
+R = "{root}/ab_400_bal"
+LY = f"python Lyap_test.py all --out {R} --seeds 3 --arms lren --gammas 30 {{FIXD}} --device {{device}}"
+STEPS += [
+    dict(id="offline.k8", after=["bal400.collect"], hours=3, note="token k = 8",
+         cmd=_split(f"{LY} --k-token 8 --lyap-out {R}/lyap_k8")),
+    dict(id="offline.k32", after=["bal400.collect"], hours=3, note="token k = 32",
+         cmd=_split(f"{LY} --k-token 32 --lyap-out {R}/lyap_k32")),
+    dict(id="offline.bits32", after=["bal400.collect"], hours=3, note="float latents (no quantisation) vs 8-bit",
+         cmd=_split(f"{LY} --k-token 16 --latent-bits 32 --lyap-out {R}/lyap_bits32")),
+    dict(id="offline.bits4", after=["bal400.collect"], hours=3, note="4-bit latents (the cheap extreme)",
+         cmd=_split(f"{LY} --k-token 16 --latent-bits 4 --lyap-out {R}/lyap_bits4")),
+    dict(id="offline.gamma", after=["bal400.collect"], hours=4, note="certified gain gamma 10 vs 100",
+         cmd=_split(f"python Lyap_test.py all --out {R} --seeds 3 --arms lren --gammas 10 100 {{FIXD}} "
+                    f"--k-token 16 --lyap-out {R}/lyap_gamma --device {{device}}")),
+]
+# 8. SoTA world models at the reference cell
+STEPS += [
+    dict(id="sota.rssm", after=["bal400.collect"], hours=6,
+         note="DreamerV3 RSSM as the M arm: dreams, memory content, 3 seeds (LSTM/LREN: bal400.lyap)",
+         cmd=_split(f"python Lyap_test.py all --out {R} --seeds 3 --arms rssm --k-token 16 --lyap-out {R}/lyap_rssm "
+                    f"--device {{device}}")),
+    dict(id="sota.rssm_ctrl", after=["bal400.ctrl"], hours=6, note="PPO on the RSSM memory, 3 seeds (same folder as PPO)",
+         cmd=_split(f"python Ctrl_test.py all --out {R} {{CTRL}} {{FIXD}} --minibatch 256 --workers {{workers}} "
+                    f"--device {{device}} --seeds 3 --memories rssm")),
+    dict(id="sota.dreamer", after=["bal400.ctrl"], hours=10, note="whole DreamerV3 agent (imagination actor-critic), 3 seeds",
+         cmd=_split(f"python Dreamer_test.py all --out {R} --k-token 16 --near-ch auto --chg-energy need "
+                    f"--workers {{workers}} --device {{device}} --seeds 3")),
+    dict(id="sota.diamond", after=["bal400.collect"], hours=4, note="DIAMOND diffusion as the V arm (compression tests)",
+         cmd=_split(f"python VAE_test.py run --out {R} --methods diamond --ch-budgets 8 16 32 --map-budgets 32 128 "
+                    f"--seeds 3 --device {{device}}")),
+    dict(id="sota.diamond_mem", after=["sota.diamond", "bal400.mem"], hours=3,
+         note="M on DIAMOND's latents vs PCA and VAE (Mem_test)",
+         cmd=_split(f"python Mem_test.py all --out {R} --k-token 16 --diamond --device {{device}}")),
+]

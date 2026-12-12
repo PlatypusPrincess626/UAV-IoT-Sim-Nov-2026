@@ -78,7 +78,7 @@ Usage
     python VAE_test.py all --quick                 # minutes-long smoke run of the whole pipeline
 
 Outputs (in --out, default vae_test_out/)
-    data/ep_XXXX.npz       one file per episode
+    data/ep_NNNN.npz       one file per episode
     runs_{ch,map}.csv      one row per (method, k, seed); the run step resumes from these
     summary_{ch,map}.csv   mean, sd and 95 % CI over seeds
     sufficiency.csv        VAE learning curve on validation, per round of collection
@@ -109,7 +109,7 @@ CH_FEATS = ["tel_soc", "since_contact", "since_shortfall", "peak_aoi", "avg_aoi"
 PATCH, CELL_M, SUN_CHECK_MIN = 32, 10, 15
 MAP_METHODS = ("dct", "fft", "haar", "db2", "block", "pca", "rp")
 CH_METHODS = ("pca", "rp", "pls")
-STOCHASTIC = {"rp", "ae", "vae"}
+STOCHASTIC = {"rp", "ae", "vae", "diamond"}
 
 
 # =====================================================================================
@@ -616,7 +616,7 @@ RUN_KEYS = ("n_episodes", "val_frac", "test_frac", "history", "history_stride", 
             "max_probe", "max_epochs", "patience", "batch", "lr", "beta", "kl_tol")
 
 
-LEGACY = {"lren_ema": [], "lren_mse": 0.0, "lren_dream": 0, "lren_dream_w": 10.0, "lren_select": "nll", "lren_init": "random", "knowledge": "fleet", "uav_alt": 60.0, "plora_m": 5000.0, "intent_min": 30.0, "supply_margin": 0.0,
+LEGACY = {"rssm_deter": 128, "rssm_groups": 16, "rssm_classes": 16, "rssm_free": 1.0, "latent_bits": 8, "chg_energy": "raw", "oracle_intent": "fresh", "mem_seeds": 0, "lren_ema": [], "lren_mse": 0.0, "lren_dream": 0, "lren_dream_w": 10.0, "lren_select": "nll", "lren_init": "random", "knowledge": "fleet", "uav_alt": 60.0, "plora_m": 5000.0, "intent_min": 30.0, "supply_margin": 0.0,
           "satellite_docks": 0, "scale": "none", "ch_scale": "area", "near_ch": "0", "max_seqs": 40_000}   # what a folder made before these settings existed used
 
 
@@ -1013,6 +1013,8 @@ class Quantizer:
         return self
 
     def __call__(self, Z):
+        if self.levels >= 2 ** 31 - 1:                    # 32 bits: kept as float (no quantisation)
+            return np.asarray(Z, float)
         q = np.round((np.clip(Z, self.lo, self.hi) - self.lo) / self.span * self.levels)
         return q / self.levels * self.span + self.lo
 
@@ -1020,9 +1022,180 @@ class Quantizer:
 # =====================================================================================
 # Learned compressors (PyTorch)
 # =====================================================================================
+def diamond(track, k, seed, a):
+    """DIAMOND's diffusion model (Alonso et al., "Diffusion for World Modeling: Visual Details Matter in Atari",
+    NeurIPS 2024) as the V arm: a deterministic encoder gives the latent z (k numbers, the same budget as every
+    other compressor), and the decoder is an EDM denoiser D(x_sigma; sigma, z) conditioned on z, trained with
+    DIAMOND's recipe (Karras et al. 2022 preconditioning, log-normal noise levels P_mean -0.4, P_std 1.2, EDM loss
+    weighting) and decoded with DIAMOND's sampler: 3 Euler steps on the Karras schedule (sigma_max 5, sigma_min
+    0.002, rho 7). Map patches go through a small convolutional denoiser with adaptive group norm conditioning (as
+    DIAMOND's U-Net), tokens through an MLP denoiser. Decoding starts from fixed noise, so it is deterministic.
+    Encoder and denoiser are trained together end to end; early stopping on validation reconstruction."""
+    import torch
+    import torch.nn as nn
+    P_MEAN, P_STD, S_MIN, S_MAX, RHO, STEPS = -0.4, 1.2, 0.002, 5.0, 7.0, getattr(a, "diffusion_steps", 3)
+
+    def noise_emb(c, n=32):
+        f = torch.exp(torch.linspace(0, math.log(1000.0), n // 2, device=c.device))
+        x = c[:, None] * f[None]
+        return torch.cat([torch.sin(x), torch.cos(x)], -1)
+
+    class AdaRes(nn.Module):
+        def __init__(s, ch, cond):
+            super().__init__()
+            s.n1, s.n2 = nn.GroupNorm(8, ch, affine=False), nn.GroupNorm(8, ch, affine=False)
+            s.c1, s.c2 = nn.Conv2d(ch, ch, 3, 1, 1), nn.Conv2d(ch, ch, 3, 1, 1)
+            s.f1, s.f2 = nn.Linear(cond, 2 * ch), nn.Linear(cond, 2 * ch)
+
+        def forward(s, x, c):
+            g, b = s.f1(c)[..., None, None].chunk(2, 1)
+            h = s.c1(torch.nn.functional.silu(s.n1(x) * (1 + g) + b))
+            g, b = s.f2(c)[..., None, None].chunk(2, 1)
+            return x + s.c2(torch.nn.functional.silu(s.n2(h) * (1 + g) + b))
+
+    class ConvDenoiser(nn.Module):
+        def __init__(s, cond=128, ch=64):
+            super().__init__()
+            s.cond = nn.Sequential(nn.Linear(32 + k, cond), nn.SiLU(), nn.Linear(cond, cond))
+            s.inp = nn.Conv2d(2, ch, 3, 1, 1)
+            s.r1, s.down = AdaRes(ch, cond), nn.Conv2d(ch, ch, 4, 2, 1)
+            s.r2, s.r3 = AdaRes(ch, cond), AdaRes(ch, cond)
+            s.up = nn.ConvTranspose2d(ch, ch, 4, 2, 1)
+            s.r4, s.out = AdaRes(ch, cond), nn.Conv2d(ch, 2, 3, 1, 1)
+
+        def forward(s, x, cn, z):
+            c = s.cond(torch.cat([noise_emb(cn), z], -1))
+            h0 = s.r1(s.inp(x.view(-1, 2, PATCH, PATCH)), c)
+            h = s.r3(s.r2(s.down(h0), c), c)
+            return s.out(s.r4(s.up(h) + h0, c)).reshape(len(x), -1)
+
+    class MLPDenoiser(nn.Module):
+        def __init__(s, d, H=256):
+            super().__init__()
+            s.net = nn.Sequential(nn.Linear(d + 32 + k, H), nn.SiLU(), nn.Linear(H, H), nn.SiLU(),
+                                  nn.Linear(H, H), nn.SiLU(), nn.Linear(H, d))
+
+        def forward(s, x, cn, z):
+            return s.net(torch.cat([x, noise_emb(cn), z], -1))
+
+    class Enc(nn.Module):
+        def __init__(s, d):
+            super().__init__()
+            if track == "map":
+                s.body = nn.Sequential(nn.Unflatten(1, (2, PATCH, PATCH)), nn.Conv2d(2, 32, 4, 2, 1), nn.ReLU(),
+                                       nn.Conv2d(32, 64, 4, 2, 1), nn.ReLU(), nn.Conv2d(64, 128, 4, 2, 1), nn.ReLU(),
+                                       nn.Flatten(), nn.Linear(2048, k))
+            else:
+                s.body = nn.Sequential(nn.Linear(d, 256), nn.ReLU(), nn.Linear(256, 128), nn.ReLU(), nn.Linear(128, k))
+
+        def forward(s, x):
+            return s.body(x), None
+
+    class Model:
+        lipschitz_kind = "lower_bound"
+
+        def D(self, x, sig, z):
+            """EDM preconditioned denoiser."""
+            sd = self.sd
+            c_skip = sd ** 2 / (sig ** 2 + sd ** 2)
+            c_out = sig * sd / (sig ** 2 + sd ** 2).sqrt()
+            c_in = 1 / (sig ** 2 + sd ** 2).sqrt()
+            F = self.den(c_in[:, None] * x, sig.log() / 4, z)
+            return c_skip[:, None] * x + c_out[:, None] * F
+
+        def fit(self, X, Y=None, Xv=None):
+            torch.manual_seed(seed)
+            np.random.seed(seed)
+            dev = torch.device(a.device)
+            self.dev = dev
+            X = torch.tensor(_flat(X), dtype=torch.float32).to(dev)
+            Xv = _flat(Xv)
+            if len(Xv) > 4096:
+                Xv = Xv[np.sort(np.random.default_rng(0).choice(len(Xv), 4096, replace=False))]
+            Xv = torch.tensor(Xv, dtype=torch.float32)
+            d = X.shape[1]
+            self.mu = X.mean(0, keepdim=True)
+            self.sd = float(X.std())                        # sigma_data
+            self.enc = Enc(d).to(dev)
+            self.den = (ConvDenoiser() if track == "map" else MLPDenoiser(d)).to(dev)
+            opt = torch.optim.Adam(list(self.enc.parameters()) + list(self.den.parameters()), lr=a.lr)
+            g = torch.Generator().manual_seed(seed)
+            best, best_state, bad = float("inf"), None, 0
+            for ep in range(a.max_epochs):
+                self.enc.train(); self.den.train()
+                for idx in torch.randperm(len(X), generator=g).split(a.batch):
+                    x = X[idx.to(dev)] - self.mu
+                    z = self.enc(x + self.mu)[0]
+                    sig = torch.exp(P_MEAN + P_STD * torch.randn(len(x), device=dev))
+                    w = (sig ** 2 + self.sd ** 2) / (sig * self.sd) ** 2
+                    den = self.D(x + sig[:, None] * torch.randn_like(x), sig, z)
+                    loss = (w[:, None] * (den - x) ** 2).mean()
+                    opt.zero_grad()
+                    loss.backward()
+                    opt.step()
+                val = float(((self.decode_t(self.encode_t(Xv)) - Xv) ** 2).mean())
+                if val < best - 1e-6:
+                    best, bad = val, 0
+                    best_state = ({n: p.detach().clone() for n, p in self.enc.state_dict().items()},
+                                  {n: p.detach().clone() for n, p in self.den.state_dict().items()})
+                else:
+                    bad += 1
+                    if bad >= a.patience:
+                        break
+            self.epochs = ep + 1
+            self.enc.load_state_dict(best_state[0])
+            self.den.load_state_dict(best_state[1])
+            self.enc.eval(); self.den.eval()
+            return self
+
+        @torch.no_grad()
+        def encode_t(self, X):
+            self.enc.eval()
+            return torch.cat([self.enc(X[i:i + 4096].to(self.dev))[0].cpu() for i in range(0, len(X), 4096)])
+
+        @torch.no_grad()
+        def decode_t(self, Z):
+            """DIAMOND's sampler: Euler steps on the Karras schedule, from fixed noise (deterministic)."""
+            self.den.eval()
+            i = torch.arange(STEPS, dtype=torch.float32)
+            sig = (S_MAX ** (1 / RHO) + i / max(STEPS - 1, 1) * (S_MIN ** (1 / RHO) - S_MAX ** (1 / RHO))) ** RHO
+            sig = torch.cat([sig, torch.zeros(1)]).tolist()
+            out = []
+            for j in range(0, len(Z), 4096):
+                z = Z[j:j + 4096].to(self.dev)
+                gen = torch.Generator().manual_seed(12345)
+                x = (torch.randn(len(z), self.mu.shape[1], generator=gen) * sig[0]).to(self.dev)
+                for s0, s1 in zip(sig[:-1], sig[1:]):
+                    sg = torch.full((len(z),), s0, device=self.dev)
+                    dxt = (x - self.D(x, sg, z)) / s0
+                    x = x + (s1 - s0) * dxt
+                out.append((x + self.mu).cpu())
+            return torch.cat(out)
+
+        def encode(self, X):
+            return self.encode_t(torch.tensor(_flat(X), dtype=torch.float32)).numpy().astype(np.float64)
+
+        def decode(self, Z):
+            return self.decode_t(torch.tensor(Z, dtype=torch.float32)).numpy().astype(np.float64)
+
+        def jacobian_bound(self, X, n=64):
+            X = _flat(X)
+            idx = np.random.default_rng(0).choice(len(X), min(n, len(X)), replace=False)
+            best = 0.0
+            for i in idx:
+                x = torch.tensor(X[i:i + 1], dtype=torch.float32, device=self.dev)
+                J = torch.autograd.functional.jacobian(lambda v: self.enc(v)[0], x).reshape(k, -1)
+                best = max(best, float(torch.linalg.matrix_norm(J, 2)))
+            return best
+
+    return Model()
+
+
 def neural(track, kind, k, seed, a):
     import torch
     import torch.nn as nn
+    if kind == "diamond":
+        return diamond(track, k, seed, a)
 
     class MLPEnc(nn.Module):
         def __init__(s, d, var):
@@ -1192,7 +1365,7 @@ def run_one(track, name, k, seed, data, a, evals=("val", "test")):
     epochs = None
     if name == "raw":
         c, lip, kind = None, 1.0, "exact"
-    elif name in ("ae", "vae"):
+    elif name in ("ae", "vae", "diamond"):
         c = neural(track, name, k, seed, a).fit(Xtr, Ytr, Xva)
         lip, kind, epochs = c.jacobian_bound(Xva), "lower_bound", c.epochs
     else:
@@ -1307,7 +1480,7 @@ def cmd_run(a):
     for track in a.tracks:
         data = load_track(track, a)
         budgets = a.ch_budgets if track == "ch" else a.map_budgets
-        methods = [m for m in (CH_METHODS if track == "ch" else MAP_METHODS) + ("ae", "vae") if m in a.methods]
+        methods = [m for m in (CH_METHODS if track == "ch" else MAP_METHODS) + ("ae", "vae", "diamond") if m in a.methods]
         path = os.path.join(a.out, f"runs_{track}.csv")
         done = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
         raw_k = int(np.prod(data[0][0].shape[1:]))
@@ -1492,6 +1665,12 @@ def parse(argv=None):
     w.add_argument("--base-station", action=argparse.BooleanOptionalAction, default=True,
                    help="grid-powered base station at the farmstead (farm layout)")
     w.add_argument("--bs-exclusion-m", type=float, default=1500.0, help="UGVs park at least this far from the base")
+    w.add_argument("--foliage", choices=tuple(FOLIAGE_PRESETS), default=None,
+                   help="shade preset (sets --woodlot-frac, --tree-cover, --hedgerow-m): none = no trees at all "
+                        "(0 %% shade, the ablation baseline), sparse, default (the collected data's ranges), dense")
+    w.add_argument("--dock-grid-km", type=float, default=0.0,
+                   help="satellite docks on a regular grid: one guaranteed charger per (this km)^2 of farm, the "
+                        "farmhouse counting as one (sets --satellite-docks). 0 = use --satellite-docks")
     w.add_argument("--satellite-docks", type=int, default=0,
                    help="extra grid-powered docks at outbuildings (irrigation pivots, wells, barns) besides the "
                         "farmhouse base, placed farthest-first across the farm; 0 = the farmhouse only")
@@ -1560,7 +1739,9 @@ def parse(argv=None):
     r = ap.add_argument_group("grid")
     r.add_argument("--tracks", nargs="+", choices=("ch", "map"), default=["ch", "map"])
     r.add_argument("--seeds", type=int, default=9, help="seeds for vae, ae and rp (minimum 9 for the paper)")
-    r.add_argument("--methods", nargs="+", default=list(dict.fromkeys(CH_METHODS + MAP_METHODS + ("ae", "vae"))))
+    r.add_argument("--methods", nargs="+", default=list(dict.fromkeys(CH_METHODS + MAP_METHODS + ("ae", "vae"))),
+                   help="compressors to compare; add 'diamond' for DIAMOND's diffusion model as the V arm")
+    r.add_argument("--diffusion-steps", type=int, default=3, help="diamond: Euler denoising steps (DIAMOND: 3)")
     r.add_argument("--ch-budgets", type=int, nargs="+", default=[2, 4, 8, 16, 32])
     r.add_argument("--map-budgets", type=int, nargs="+", default=[8, 32, 128, 512])
     r.add_argument("--device", default="auto")
@@ -1583,11 +1764,28 @@ def parse(argv=None):
     if a.knowledge is None:
         a.knowledge = (old.get("knowledge") or "fleet") if old is not None else "local"
     apply_scale(a)
+    apply_presets(a)
     if a.sortie_credit is None and old is None:
         a.sortie_credit = "visit"
     elif a.sortie_credit is None:
         a.sortie_credit = old.get("sortie_credit")
     return a
+
+
+FOLIAGE_PRESETS = {"none": dict(woodlot_frac=(0.0, 0.0), tree_cover=(0.0, 0.0), hedgerow_m=0.0),
+                   "sparse": dict(woodlot_frac=(0.05, 0.10), tree_cover=(0.10, 0.25), hedgerow_m=5.0),
+                   "default": dict(woodlot_frac=(0.1, 0.3), tree_cover=(0.15, 0.50), hedgerow_m=15.0),
+                   "dense": dict(woodlot_frac=(0.30, 0.50), tree_cover=(0.50, 0.80), hedgerow_m=30.0)}
+
+
+def apply_presets(a):
+    """--foliage and --dock-grid-km expand into the world settings that world_config.json records."""
+    if getattr(a, "foliage", None):
+        for k, v in FOLIAGE_PRESETS[a.foliage].items():
+            setattr(a, k, v)
+    g = getattr(a, "dock_grid_km", 0.0) or 0.0
+    if g > 0:
+        a.satellite_docks = max(0, int(round(a.area_km2 / (g * g))) - 1)
 
 
 def apply_scale(a):

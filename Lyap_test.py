@@ -83,11 +83,19 @@ def parse(argv=None):
     ap.add_argument("--out", default="vae_test_out", help="folder VAE_test.py collected into")
     ap.add_argument("--lyap-out", default=None, help="results folder (default <out>/lyapunov)")
     ap.add_argument("--k-token", type=int, default=8)
+    ap.add_argument("--latent-bits", type=int, default=8, choices=(4, 8, 32),
+                    help="bits per latent dimension fed to M (8 = default; 32 = float, no quantisation)")
     ap.add_argument("--k-map", type=int, default=32)
     ap.add_argument("--linear-map", default=None, choices=V.MAP_METHODS,
                     help="map transform (default: best linear method in summary_map.csv)")
     ap.add_argument("--arms", nargs="+", default=["lstm", "lstm_diss", "ren", "attn", "lren"],
-                    choices=["lstm", "lstm_diss", "ren", "attn", "lren"])
+                    choices=["lstm", "lstm_diss", "ren", "attn", "lren", "rssm"])
+    ap.add_argument("--rssm-deter", type=int, default=128,
+                    help="rssm: GRU state size (128 with 16 x 16 categoricals: about 420k weights, close to the "
+                         "LSTM's 376k at --hidden 256; 0 = --hidden)")
+    ap.add_argument("--rssm-groups", type=int, default=16, help="rssm: categorical groups of the stochastic state")
+    ap.add_argument("--rssm-classes", type=int, default=16, help="rssm: classes per group")
+    ap.add_argument("--rssm-free", type=float, default=1.0, help="rssm: free nats of the KL terms (DreamerV3: 1)")
     ap.add_argument("--force", action="store_true",
                     help="delete the saved results of every arm family named in --arms (all rates and gammas, all "
                          "seeds; a .bak copy of each file is kept) and rerun them; other arms are kept")
@@ -150,6 +158,7 @@ def parse(argv=None):
                     help="sequences per GPU batch in evaluation and dream rollouts (lower it if the GPU runs out of memory)")
     ap.add_argument("--device", default="auto")
     a, rest = ap.parse_known_args(argv)
+    M.Frozen.bits = a.latent_bits
     b = V.parse(["run", "--out", a.out, "--device", a.device] + rest)
     a.lyap_out = a.lyap_out or os.path.join(a.out, "lyapunov")
     return a, b
@@ -688,8 +697,69 @@ class AttnMemory(Memory):
             return float("nan"), s.head.lip() * math.sqrt(s.W) * L, s.head.lip()   # window of W inputs
 
 
+class RSSMMemory(Memory):
+    """DreamerV3's RSSM (rssm.py) in the M slot, an uncertified stochastic recurrent baseline.
+    Input x_t = [z_t, map, dock]: the observation part (z_t, map) gives the posterior s_t ~ q(s | h_t, e_t); the dock
+    column is the action. h_{t+1} = GRU(h_t, [s_t, a_t]); the prediction of z_{t+1} comes from the prior side,
+    f_t = [h_{t+1}, p(s_{t+1} | h_{t+1})] (DreamerV3's open-loop path), through the same mixture head as the LSTM.
+    Training adds DreamerV3's world-model terms to the NLL (through penalty()): KL balancing with free bits and the
+    decoder reconstructing the observation from (h_t, s_t). State passed between calls: h. Evaluation uses the
+    categorical probabilities instead of samples, so dreams and probes are deterministic."""
+
+    def __init__(s, din, dz, a):
+        super().__init__()
+        import rssm as RS
+        s.RS = RS
+        s.da = 1                                             # the dock column
+        do = din - s.da
+        deter = getattr(a, "rssm_deter", 0) or a.hidden
+        s.embed = RS.mlp(do, deter, deter, 1)
+        s.core = RS.RSSMCore(deter, s.da, deter, getattr(a, "rssm_groups", 16), getattr(a, "rssm_classes", 16), deter)
+        s.dec = RS.mlp(s.core.feat_dim, do, deter, 1)
+        s.head = MDNHead(s.core.feat_dim, dz, a.mixtures)
+        s.free, s._aux = getattr(a, "rssm_free", 1.0), None
+        s.H = s.core.feat_dim
+
+    def forward(s, x, state=None):
+        B, T, _ = x.shape
+        h = s.core.initial(B, x.device) if state is None else state
+        obs, act = x[..., :-s.da], x[..., -s.da:]
+        e = s.embed(obs)
+        mode = "sample" if s.training else "probs"
+        feats, posts, priors, hs, ss = [], [], [], [], []
+        for t in range(T):
+            pl = s.core.post(h, e[:, t])
+            st = s.core.sample(pl, mode)
+            if s.training:
+                posts.append(pl)
+                priors.append(s.core.prior(h))
+                hs.append(h)
+                ss.append(st)
+            h = s.core.img_step(h, st, act[:, t])
+            feats.append(torch.cat([h, s.core.sample(s.core.prior(h), "probs")], -1))
+        f = torch.stack(feats, 1)
+        if s.training:
+            kl, s.kl_value = s.core.kl(torch.stack(posts, 1), torch.stack(priors, 1), s.free)
+            rec = ((s.dec(torch.cat([torch.stack(hs, 1), torch.stack(ss, 1)], -1)) - obs) ** 2).mean()
+            s._aux = kl + rec
+        return (f, h) + s.head(f)
+
+    def penalty(s):
+        aux, s._aux = s._aux, None
+        return aux
+
+    def certificate(s):
+        return float("nan"), float("inf"), float("inf")
+
+    def random_state(s, B, dev):
+        g = torch.Generator().manual_seed(1)
+        return torch.tanh(torch.randn(B, s.core.D, generator=g)).to(dev)
+
+
 def build(arm, din, dz, a, R):
     name, rate = (arm.split("@") + [None])[:2]
+    if name == "rssm":
+        return RSSMMemory(din, dz, a)
     rate = float(rate) if rate and name != "lren" else None
     if name == "lstm":
         return LSTMMemory(din, dz, a, R)
@@ -931,7 +1001,9 @@ def run_arm(arm, seed, a, b, D, zstats, tok, S):
     t0 = time.time()
     m = train(arm, seed, D, a, b)
     row = dict(arm=arm, seed=seed, epochs=m.epochs, val_nll=m.val_nll, val_select=getattr(m, "val_select", m.val_nll),
-               init_rho=getattr(m, "init_rho", float("nan")))
+               init_rho=getattr(m, "init_rho", float("nan")), latent_bits=a.latent_bits,
+               bytes_per_token=a.k_token * a.latent_bits / 8, map_bytes=a.k_map * a.latent_bits / 8,
+               params=sum(p.numel() for p in m.parameters()))
     feats = {}
     for name in ("train", "val", "test"):
         r, Hh = M.evaluate(m, D[name], tok, zstats, a, b, dreams=name != "train")
@@ -1036,7 +1108,7 @@ def cmd_run(a, b):
     if a.force:
         force_clear(a)
     V.check_config(os.path.join(a.lyap_out, "lyap_config.json"), argparse.Namespace(**{**vars(b), **vars(a)}),
-                   ("k_token", "k_map", "linear_map", "hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim",
+                   ("k_token", "k_map", "latent_bits", "linear_map", "hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim",
                     "attn_heads", "attn_layers", "attn_c", "penalty", "mixtures", "mem_epochs", "mem_patience",
                     "mem_batch", "mem_lr", "dock_m", "eps", "pgd_steps", "impulse_at", "impulse_len", "probe_seqs",
                     "map_max_train", "token_every", "history", "history_stride", "z_clip"), "Lyapunov results")
@@ -1046,6 +1118,9 @@ def cmd_run(a, b):
         V.check_config(os.path.join(a.lyap_out, "lyap_config_lren.json"), a,
                        ("lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse",
                         "lren_dream", "lren_dream_w", "lren_select", "lren_init", "lren_ema"), "lren results")
+    if "rssm" in arms:
+        V.check_config(os.path.join(a.lyap_out, "lyap_config_rssm.json"), a,
+                       ("rssm_deter", "rssm_groups", "rssm_classes", "rssm_free"), "rssm results")
     print(f"vision: token PCA ({a.k_token}) + map {lin} ({a.k_map}), frozen and 8-bit; memory arms: {arms}", flush=True)
     ch = V.load_track("ch", b)
     mt = b.max_train
