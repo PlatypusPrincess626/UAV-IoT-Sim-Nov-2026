@@ -22,7 +22,9 @@ What the agent sees and does (the controller's decision, nothing more)
 DreamerV3 parts kept: RSSM with categorical latents and unimix, KL balancing and free bits, symlog observations,
 two-hot symlog reward and critic heads, continue head, imagination horizon 15, lambda-returns (0.95), percentile
 return normalisation (5-95 %, EMA 0.99, floor 1), REINFORCE actor with entropy 3e-4, slow critic (EMA 0.02) with
-regulariser, replay ratio. Not kept: the official JAX code base (not installable on the machine's CUDA stack as is),
+regulariser, replay ratio. Added for a fair comparison (both flags): the PPO controllers' greedy warm start
+(--dreamer-warm-start greedy, the same teacher and worlds; none = from scratch) and a reward scale (--reward-scale)
+so returns reach the size DreamerV3's return normalisation assumes. Not kept: the official JAX code base (not installable on the machine's CUDA stack as is),
 the CNN encoder (the observation is a vector), multi-GPU. Sizes are flags.
 
 Run
@@ -54,7 +56,9 @@ TRAIN_OFFSET = 60_000
 
 def parse(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=("train", "eval", "all"))
+    ap.add_argument("command", choices=("train", "eval", "all", "purge"),
+                    help="purge: delete every saved agent and result row of the arm --arm-name (e.g. an old run)")
+    ap.add_argument("--arm-name", default="dreamerv3", help="arm label in ctrl_eval.csv and the agent files")
     ap.add_argument("--episodes", type=int, default=600, help="training episodes (the PPO controllers' budget)")
     ap.add_argument("--episodes-per-iter", type=int, default=12)
     ap.add_argument("--cands", type=int, default=12, help="destination candidates in the observation (nearest allowed)")
@@ -73,13 +77,27 @@ def parse(argv=None):
                     help="replayed decisions per new decision (DreamerV3's replay ratio)")
     ap.add_argument("--max-updates-per-iter", type=int, default=400)
     ap.add_argument("--replay-size", type=int, default=200_000, help="decisions kept in replay (oldest dropped)")
+    ap.add_argument("--reward-scale", type=float, default=100.0,
+                    help="multiplies the per-decision reward. DreamerV3 normalises returns by max(1, P95 - P5): with "
+                         "this task's small rewards (difference credit, about 0.01 per decision at 20 UAVs) the floor of "
+                         "1 shrank every advantage 20-100x and the actor barely learned. 100 = 1 / (1 - gamma): the "
+                         "discounted sum of the per-minute reward over the interval, as PPO's returns before scaling")
+    ap.add_argument("--dreamer-warm-start", choices=("greedy", "none"), default="greedy",
+                    help="greedy = the PPO controllers' warm start: --bc-episodes episodes acted by the same greedy "
+                         "teacher fill the replay, then --bc-updates updates train the world model and clone the "
+                         "teacher into the actor before imagination training. none = from scratch (as published)")
+    ap.add_argument("--bc-updates", type=int, default=2000)
+    ap.add_argument("--bc-lr", type=float, default=3e-4, help="actor learning rate while cloning the teacher")
+    ap.add_argument("--eval-policy", choices=("sample", "mode"), default="sample",
+                    help="evaluation and validation actions: sample the policy (seeded per world, as DreamerV3 "
+                         "evaluates) or take its most likely action")
     a, rest = ap.parse_known_args(argv)
     ca, b = C.parse(["eval"] + rest)
     for k, v in vars(ca).items():
         if not hasattr(a, k):
             setattr(a, k, v)
     if a.quick:
-        a.episodes, a.episodes_per_iter, a.batch, a.seq_len, a.max_updates_per_iter = 4, 2, 4, 8, 5
+        a.episodes, a.episodes_per_iter, a.batch, a.seq_len, a.max_updates_per_iter, a.bc_updates = 4, 2, 4, 8, 5, 5
     a.charges = C.CHARGE_SETS[CHARGING]
     return a, b
 
@@ -134,13 +152,13 @@ def make_obs(F, mask_k, here, xy, dim, soc, t, T, N):
     return obs, valid, cand
 
 
-class DreamerAgent(C.CtrlAgent):
+class DreamerAgent(C.TeacherAgent):
     """Acts through the controller's interface (same commitment and announcement), with DreamerV3's policy on the
     posterior of its RSSM. Each UAV keeps its own RSSM state between its decisions."""
 
-    def __init__(s, net, wm, charges, sample, dest, near, N):
-        super().__init__(None, wm, charges, sample, dest, near)
-        s.dnet, s.N = net, N
+    def __init__(s, net, wm, charges, sample, dest, near, N, teach=False, teacher_soc=40.0):
+        super().__init__(wm, charges, teacher_soc, dest, near)
+        s.sample, s.dnet, s.N, s.teach = sample, net, N, teach
 
     def start(s, chs, uavs, is_base, t_ref, know):
         super().start(chs, uavs, is_base, t_ref, know)
@@ -166,15 +184,24 @@ class DreamerAgent(C.CtrlAgent):
         with torch.no_grad():
             h = s.dnet.rssm.img_step(s.h[i], s.st[i], s.prev[i]) if i in s.st else s.h[i]
             e = s.dnet.enc(RS.symlog(torch.from_numpy(obs)[None]))
-            st = s.dnet.rssm.sample(s.dnet.rssm.post(h, e), "sample" if s.sample else "mode")
+            st = s.dnet.rssm.sample(s.dnet.rssm.post(h, e), "mode" if s.sample == "mode" else "sample")
             pd_ = s.dnet.policy(s.dnet.feat(h, st), torch.from_numpy(valid)[None])
-            act = int(pd_.sample()) if s.sample else int(pd_.probs.argmax())
+            act = int(pd_.probs.argmax()) if s.sample == "mode" else int(pd_.sample())
+        if s.teach:                                        # warm start: the greedy teacher acts, its choice is recorded
+            d = C.TeacherAgent.act(s, state)
+            c = s.records[-1]["c"]
+            k = np.where(cand == d)[0]
+            k = int(k[0]) if len(k) else int(np.argmin(np.where(cand >= 0, np.hypot(*(s.xy[np.maximum(cand, 0)] - s.xy[d]).T), np.inf)))
+            act = k * s.dnet.nC + c
         s.h[i], s.st[i] = h, st
         s.prev[i] = Fn.one_hot(torch.tensor([act]), s.dnet.nA).float()
+        s.drecs.append(dict(uav=i, t=s.t_ref[0], obs=obs, valid=valid, a=act))
+        if s.teach:
+            s.dec_time += time.perf_counter() - t0
+            return d
         k, c = divmod(act, s.dnet.nC)
         d = int(cand[k]) if cand[k] >= 0 else int(cand[0])
         s.dec_time += time.perf_counter() - t0
-        s.drecs.append(dict(uav=i, t=s.t_ref[0], obs=obs, valid=valid, a=act))
         return s.commit_to(u, i, here, F, mask, d, c, 0.0, 0.0, np.zeros(2))
 
 
@@ -198,7 +225,7 @@ def sequences(ep, recs, a):
             t1 = rs[k + 1]["t"] if k + 1 < n else end_u
             w = g ** np.arange(max(t1 - t0, 0))
             rr = ep["d_tgt"][u, t0:t1] + ep["d_chg"][u, t0:t1] - a.ugv_penalty * ep["drain"][u, t0:t1]
-            rew[k + 1] = (1 - g) * float((w * rr).sum())
+            rew[k + 1] = a.reward_scale * (1 - g) * float((w * rr).sum())
             cont[k + 1] = g ** (t1 - t0) if k + 1 < n else 0.0
         out.append(dict(obs=obs, valid=valid, prev=prev, rew=rew, cont=cont))
     return out
@@ -223,11 +250,12 @@ def _init(ctrl_out, b, a_small, obs_dim):
 
 
 def _episode(job):
-    world, w, sample = job
+    world, w, mode = job                       # mode: "train" (sampled), "teach" (greedy teacher acts), "sample"/"mode"
     a = _W["a"]
     _W["net"].load_state_dict({k: torch.from_numpy(v) for k, v in w.items()})
     _W["net"].eval()
-    agent = DreamerAgent(_W["net"], _W["wm"], C.CHARGE_SETS[CHARGING], sample, _W["dest"], a.near_ch, a.cands)
+    agent = DreamerAgent(_W["net"], _W["wm"], C.CHARGE_SETS[CHARGING], "mode" if mode == "mode" else "sample",
+                         _W["dest"], a.near_ch, a.cands, teach=(mode == "teach"), teacher_soc=a.teacher_soc)
     torch.manual_seed(world)
     with contextlib.redirect_stdout(io.StringIO()):
         out = C.run_world(world, _W["b"], agent, _W["wm"])
@@ -247,7 +275,8 @@ def obs_dim(a):
 def pool(a, b):
     import multiprocessing as mp
     small = argparse.Namespace(cands=a.cands, units=a.units, deter=a.deter, groups=a.groups, classes=a.classes,
-                               near_ch=a.near_ch, gamma=a.gamma, ugv_penalty=a.ugv_penalty)
+                               near_ch=a.near_ch, gamma=a.gamma, ugv_penalty=a.ugv_penalty,
+                               reward_scale=a.reward_scale, teacher_soc=a.teacher_soc)
     return ProcessPoolExecutor(a.workers, mp_context=mp.get_context("spawn"), initializer=_init,
                                initargs=(a.ctrl_out, b, small, obs_dim(a)))
 
@@ -266,6 +295,7 @@ class Learner:
         s.owm = torch.optim.Adam(s.net.wm_params(), lr=a.wm_lr, eps=1e-8)
         s.oa = torch.optim.Adam(s.net.actor.parameters(), lr=a.ac_lr, eps=1e-5)
         s.oc = torch.optim.Adam(s.net.critic.parameters(), lr=a.ac_lr, eps=1e-5)
+        s.obc = torch.optim.Adam(s.net.actor.parameters(), lr=a.bc_lr, eps=1e-5)
         s.replay, s.scale, s.updates = [], 1.0, 0
 
     def batch(s):
@@ -288,7 +318,9 @@ class Learner:
         t = lambda x, dt=torch.float32: torch.tensor(x, dtype=dt, device=s.dev)
         return t(O), t(Vd, torch.bool), t(P, torch.int64), t(R), t(Cn), t(M)
 
-    def update(s):
+    def update(s, bc=False):
+        """One DreamerV3 update. bc=True (warm start): world model as usual, the actor cloned from the recorded
+        (teacher) actions on the posterior states instead of the imagination loss; the critic learns as usual."""
         a, net = s.a, s.net
         O, Vd, P, R, Cn, M = s.batch()
         B, L, _ = O.shape
@@ -355,11 +387,18 @@ class Learner:
             lo, hi = torch.quantile(ret.flatten(), 0.05), torch.quantile(ret.flatten(), 0.95)
             s.scale = 0.99 * s.scale + 0.01 * float(hi - lo)
             adv = (ret - v[:-1]) / max(1.0, s.scale)
-        al = -(weight * (torch.stack(logps) * adv + a.entropy * torch.stack(ents))).mean()
-        s.oa.zero_grad()
+        if bc:
+            act_t = torch.cat([P[:, 1:], torch.full_like(P[:, :1], -1)], 1).flatten()[sel]   # action taken at step t
+            ok = act_t >= 0
+            pd0 = net.policy(net.feat(Hh.detach().flatten(0, 1)[sel], Ss.detach().flatten(0, 1)[sel]), mask0)
+            al = -pd0.log_prob(act_t.clamp(min=0))[ok].mean() if ok.any() else torch.zeros((), device=s.dev)
+        else:
+            al = -(weight * (torch.stack(logps) * adv + a.entropy * torch.stack(ents))).mean()
+        opt = s.obc if bc else s.oa
+        opt.zero_grad()
         al.backward()
         nn.utils.clip_grad_norm_(net.actor.parameters(), 100.0)
-        s.oa.step()
+        opt.step()
         cl_ = net.critic(Fs[:-1])
         vl = net.critic.loss(cl_, ret) + net.critic.loss(cl_, net.slow.mean(net.slow(Fs[:-1])).detach())
         s.oc.zero_grad()
@@ -386,7 +425,7 @@ class Learner:
 def train_one(a, b, seed):
     cdir = os.path.join(a.ctrl_out, "ctrl")
     os.makedirs(cdir, exist_ok=True)
-    tag = C.arm_tag(ARM, CHARGING, seed)
+    tag = C.arm_tag(a.arm_name, CHARGING, seed)
     final, ckpt = os.path.join(cdir, tag + ".pt"), os.path.join(cdir, "ckpt_" + tag + ".pt")
     if os.path.exists(final):
         return
@@ -409,13 +448,28 @@ def train_one(a, b, seed):
           f"{a.cands} x 2 actions", flush=True)
     with pool(a, b) as ex:
         def validate():
-            outs = list(ex.map(_episode, [(w, weights(Lr.net), False) for w in vworlds]))
+            outs = list(ex.map(_episode, [(w, weights(Lr.net), a.eval_policy) for w in vworlds]))
             return float(np.mean([o["metrics"]["r_tgt"] for o in outs]))
+        if a.dreamer_warm_start == "greedy" and done == 0 and not Lr.replay:
+            t0 = time.time()
+            worlds = [C.train_base(seed) + 90_000 + i for i in range(a.bc_episodes)]   # PPO's warm-start worlds
+            outs = list(ex.map(_episode, [(w, weights(Lr.net), "teach") for w in worlds]))
+            for o in outs:
+                Lr.replay += o["seqs"]
+            Lr.net.train()
+            st = [Lr.update(bc=True) for _ in range(a.bc_updates)]
+            Lr.net.eval()
+            score = validate()
+            wl, klv, al, vl = np.nanmean(np.array(st[-max(1, len(st) // 10):], float), 0)     # last tenth
+            print(f"dreamerv3 seed {seed}: warm start on {len(outs)} teacher episodes (teacher r_tgt "
+                  f"{np.mean([o['metrics']['r_tgt'] for o in outs]):.3f}), {a.bc_updates} updates, clone loss {al:.3f}, "
+                  f"validation {score:.3f} ({time.time() - t0:.0f}s)", flush=True)
+            best = dict(score=score, net=weights(Lr.net), episodes=0)
         while done < a.episodes:
             t0 = time.time()
             n = min(a.episodes_per_iter, a.episodes - done)
             worlds = [C.train_base(seed) + TRAIN_OFFSET + done + i for i in range(n)]
-            outs = list(ex.map(_episode, [(w, weights(Lr.net), True) for w in worlds]))
+            outs = list(ex.map(_episode, [(w, weights(Lr.net), "train") for w in worlds]))
             new = 0
             for o in outs:
                 Lr.replay += o["seqs"]
@@ -430,7 +484,7 @@ def train_one(a, b, seed):
             wl, klv, al, vl = np.nanmean(np.array(st, float), 0)
             prev, done = done, done + n
             m = pd.DataFrame([o["metrics"] for o in outs]).mean(numeric_only=True)
-            row = dict(arm=ARM, charging=CHARGING, seed=seed, episodes=done, decisions=new, wm_loss=wl, kl=klv,
+            row = dict(arm=a.arm_name, charging=CHARGING, seed=seed, episodes=done, decisions=new, wm_loss=wl, kl=klv,
                        actor_loss=al, value_loss=vl, updates=nup, seconds=time.time() - t0,
                        **{k: m[k] for k in ("r_tgt", "r_chg", "peak_aoi", "deaths", "charge_min")})
             note = ""
@@ -460,8 +514,8 @@ def cmd_eval(a, b):
         have = set(zip(d.arm, d.charging, d.seed, d.world))
     worlds = [C.EVAL_WORLD_BASE + i for i in range(a.eval_worlds)]
     for seed in range(a.seeds):
-        missing = [w for w in worlds if (ARM, CHARGING, seed, w) not in have]
-        f = os.path.join(a.ctrl_out, "ctrl", C.arm_tag(ARM, CHARGING, seed) + ".pt")
+        missing = [w for w in worlds if (a.arm_name, CHARGING, seed, w) not in have]
+        f = os.path.join(a.ctrl_out, "ctrl", C.arm_tag(a.arm_name, CHARGING, seed) + ".pt")
         if not missing:
             continue
         if not os.path.exists(f):
@@ -469,16 +523,37 @@ def cmd_eval(a, b):
             continue
         w = torch.load(f, weights_only=False)["net"]
         with pool(a, b) as ex:
-            outs = list(ex.map(_episode, [(wd, w, False) for wd in missing]))
+            outs = list(ex.map(_episode, [(wd, w, a.eval_policy) for wd in missing]))
         for o in outs:
-            C.L.append(path, dict(arm=ARM, charging=CHARGING, seed=seed, world=o["world"], **o["metrics"]))
+            C.L.append(path, dict(arm=a.arm_name, charging=CHARGING, seed=seed, world=o["world"], **o["metrics"]))
         m = pd.DataFrame([o["metrics"] for o in outs]).mean(numeric_only=True)
         print(f"eval dreamerv3 seed {seed}: r_tgt {m['r_tgt']:.3f}  peak AoI {m['peak_aoi']:.0f}  deaths "
               f"{m['deaths']:.2f}  UGV-out {m['ugv_out_min']:.0f} min  {m['ms_decision']:.2f} ms/decision", flush=True)
 
 
+def purge(a):
+    """Remove one arm's agents and rows (ctrl_eval.csv, ctrl_train.csv); safe to repeat."""
+    import glob
+    n = 0
+    for f in glob.glob(os.path.join(a.ctrl_out, "ctrl", f"*{a.arm_name}__{CHARGING}__s*.pt")):
+        os.remove(f)
+        n += 1
+    for name in ("ctrl_eval.csv", "ctrl_train.csv"):
+        p = os.path.join(a.ctrl_out, name)
+        if os.path.exists(p):
+            d = pd.read_csv(p)
+            keep = d[d.arm != a.arm_name]
+            if len(keep) != len(d):
+                keep.to_csv(p, index=False)
+                n += len(d) - len(keep)
+    print(f"purge {a.arm_name}: removed {n} file(s) and row(s) from {a.ctrl_out}", flush=True)
+
+
 def main(argv=None):
     a, b = parse(argv)
+    if a.command == "purge":
+        purge(a)
+        return
     if not os.path.exists(os.path.join(a.ctrl_out, "models", "vision.pkl")):
         raise SystemExit(f"{a.ctrl_out}/models: run Ctrl_test.py fit (or all) first; DreamerV3 uses its frozen V "
                          "and destination forecast")

@@ -152,9 +152,23 @@ def collate(a):
     import pandas as pd
     out = os.path.join(a.root, "results")
     os.makedirs(out, exist_ok=True)
-    kinds = {"ctrl_summary.csv": "controller", "ctrl_paired.csv": "controller_paired", "lyap_summary.csv": "memory",
-             "lyap_paired.csv": "memory_paired", "screen_tost.csv": "screen_tost", "screen_verdict.csv": "screen",
-             "mem_summary.csv": "mem_test"}
+    kinds = {  # file each script writes: merged table in <root>/results
+        "ctrl_summary.csv": "controller",              # Ctrl_test / Dreamer_test: mean over seeds per arm
+        "ctrl_paired.csv": "controller_paired",        # paired differences between arms on the same worlds
+        "ctrl_eval.csv": "controller_eval",            # one row per arm, seed and test world
+        "ctrl_train.csv": "controller_train",          # learning curves and validation checkpoints
+        "lyap_summary.csv": "lyap",                    # Lyap_test: dreams, memory content, certificates per arm
+        "lyap_paired.csv": "lyap_paired",
+        "lyap_runs.csv": "lyap_runs",                  # one row per arm and seed
+        "memory_summary.csv": "mem",                   # Mem_test: memory on each V (PCA, VAE, DIAMOND, ...)
+        "memory_paired.csv": "mem_paired",
+        "summary_ch.csv": "v_token",                   # VAE_test: compression of the charger token
+        "summary_map.csv": "v_map",                    # VAE_test: compression of the map
+        "gaps.csv": "v_gaps",                          # best linear vs VAE
+        "screen_tost.csv": "screen_tost",              # Screen: per factor, baseline and metric
+        "screen_verdict.csv": "screen",
+        "screen_runs.csv": "screen_runs",              # one row per factor, level, baseline and world
+    }
     for fname, tag in kinds.items():
         rows = []
         for p in sorted(glob.glob(os.path.join(a.root, "**", fname), recursive=True)):

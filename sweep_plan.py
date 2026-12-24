@@ -43,7 +43,7 @@ CELLS = {  # id: (data folder under root, area, fleet flags, minibatch)
     "a36": ("ab_36", 36, "", 256),
 }
 SEEDS_MAIN = 9                     # none and LREN
-SEEDS_LSTM = {"dense": 9}          # LSTM: 9 on the dense farm, 3 elsewhere
+SEEDS_LSTM = {"dense": 9, "a36": 9}   # LSTM: 9 where memory helps (dense farm, 36 km^2), 3 elsewhere
 SEEDS_ORACLE = 3
 
 
@@ -122,6 +122,9 @@ STEPS += [
          cmd=_split(SCREEN % ("120", 120, "balanced") + " --factors docks")),
     dict(id="screen.36docks", hours=0.5, note="docks at 36 km^2 (5 km grid = farmhouse only; uses a 3 km grid)",
          cmd=_split(SCREEN % ("36", 36, "balanced") + " --factors docks --dock-grid-km 3")),
+    dict(id="screen.400bal_shade60", after=["screen.400bal"], hours=0.4,
+         note="shade at 400 km^2 balanced was inconclusive at 30 worlds: 30 more (60 in all)",
+         cmd=_split(SCREEN % ("400", 400, "balanced") + " --factors shade --worlds 60")),
 ]
 # 2-5. core cells, in the doc's order
 for c in ("dense", "bal400", "bal120", "a36"):
@@ -130,7 +133,8 @@ for c in ("dense", "bal400", "bal120", "a36"):
 for f, flags in CHECKS.items():
     d = "{root}/ab_400_bal_" + f
     STEPS += [
-        dict(id=f"check.{f}.collect", after=["screen.400bal"], when=check_when("screen_400", f), hours=6,
+        dict(id=f"check.{f}.collect", after=["screen.400bal", "screen.400bal_shade60"],
+             when=check_when("screen_400", f), hours=6,
              note=f"collect 400 km^2 balanced at {f}'s high extreme (only if {f} is a factor)",
              cmd=_split(f"python VAE_test.py collect --out {d} --area-km2 400 {{BAL}} {flags} --workers {{workers}}")),
         dict(id=f"check.{f}.ctrl", after=[f"check.{f}.collect"], when=check_when("screen_400", f), hours=5,
@@ -140,6 +144,8 @@ for f, flags in CHECKS.items():
     ]
 # 7. V and M offline at the reference cell (reuse its collection)
 R = "{root}/ab_400_bal"
+DREAMER = ("--k-token 16 --near-ch auto --chg-energy need --reward-scale 100 --eval-policy sample "
+           "--workers {workers} --device {device} --seeds 3")
 LY = f"python Lyap_test.py all --out {R} --seeds 3 --arms lren --gammas 30 {{FIXD}} --device {{device}}"
 STEPS += [
     dict(id="offline.k8", after=["bal400.collect"], hours=3, note="token k = 8",
@@ -163,13 +169,77 @@ STEPS += [
     dict(id="sota.rssm_ctrl", after=["bal400.ctrl"], hours=6, note="PPO on the RSSM memory, 3 seeds (same folder as PPO)",
          cmd=_split(f"python Ctrl_test.py all --out {R} {{CTRL}} {{FIXD}} --minibatch 256 --workers {{workers}} "
                     f"--device {{device}} --seeds 3 --memories rssm")),
-    dict(id="sota.dreamer", after=["bal400.ctrl"], hours=10, note="whole DreamerV3 agent (imagination actor-critic), 3 seeds",
-         cmd=_split(f"python Dreamer_test.py all --out {R} --k-token 16 --near-ch auto --chg-energy need "
-                    f"--workers {{workers}} --device {{device}} --seeds 3")),
+    dict(id="sota.dreamer_purge", after=["bal400.ctrl"], hours=0.0,
+         note="remove the first DreamerV3 run (reward too small for its return normalisation; arm 'dreamerv3')",
+         cmd=_split(f"python Dreamer_test.py purge --out {R} --arm-name dreamerv3")),
+    dict(id="sota.dreamer", after=["sota.dreamer_purge"], hours=3,
+         note="whole DreamerV3 agent from scratch (as published), reward scaled, 3 seeds (arm dreamerv3_s)",
+         cmd=_split(f"python Dreamer_test.py all --out {R} {DREAMER} --dreamer-warm-start none --arm-name dreamerv3_s")),
+    dict(id="sota.dreamer_ws", after=["sota.dreamer_purge"], hours=4,
+         note="whole DreamerV3 agent with the PPO controllers' greedy warm start, 3 seeds (arm dreamerv3_ws)",
+         cmd=_split(f"python Dreamer_test.py all --out {R} {DREAMER} --dreamer-warm-start greedy --arm-name dreamerv3_ws")),
     dict(id="sota.diamond", after=["bal400.collect"], hours=4, note="DIAMOND diffusion as the V arm (compression tests)",
          cmd=_split(f"python VAE_test.py run --out {R} --methods diamond --ch-budgets 8 16 32 --map-budgets 32 128 "
                     f"--seeds 3 --device {{device}}")),
     dict(id="sota.diamond_mem", after=["sota.diamond", "bal400.mem"], hours=3,
          note="M on DIAMOND's latents vs PCA and VAE (Mem_test)",
          cmd=_split(f"python Mem_test.py all --out {R} --k-token 16 --diamond --device {{device}}")),
+]
+
+
+# 9. Balanced-farm follow-ups at the reference cell (400 km^2 balanced), LREN, 3 seeds each
+def copy_models(dst):
+    """Reuse bal400.ctrl's fitted V, M (seeds 0-2) and destination forecast in another controller folder, so a
+    controller-only change (penalty, candidate set) does not refit the memories. Existing files are kept."""
+    return ["bash", "-c", f"mkdir -p {dst}/models && cp -n {R}/controller/models/* {dst}/models/ && "
+                          f"cp -n {R}/controller/fit_config.json {dst}/ 2>/dev/null; true"]
+
+
+def ema_improved(root):
+    """Run PPO on the slower averages only if they improved the memory offline (charge R^2 +0.01, or the
+    12-step dream error 5 % lower) against recipe D's averages."""
+    import os
+    import pandas as pd
+    p_new = os.path.join(root, "ab_400_bal", "lyap_ema144", "lyap_summary.csv")
+    p_old = os.path.join(root, "ab_400_bal", "lyap_fixD", "lyap_summary.csv")
+    if not (os.path.exists(p_new) and os.path.exists(p_old)):
+        return False, "offline test of the slower averages not finished"
+    n = pd.read_csv(p_new).set_index("arm")
+    o = pd.read_csv(p_old).set_index("arm")
+    arm = "lren@0.97g30"
+    if arm not in n.index or arm not in o.index:
+        return False, "no LREN row to compare"
+    d_r2 = float(n.loc[arm, "val_mem_soc_r2"] - o.loc[arm, "val_mem_soc_r2"])
+    d_dream = float(n.loc[arm, "val_roll12_fvu"] / o.loc[arm, "val_roll12_fvu"] - 1)
+    ok = d_r2 >= 0.01 or d_dream <= -0.05
+    return ok, (f"slower averages: charge R^2 {d_r2:+.3f}, 12-step dream {100 * d_dream:+.1f} % vs recipe D; "
+                + ("PPO on them" if ok else "no clear gain, PPO skipped"))
+
+
+EMA_SLOW = "--lren-mse 10 --lren-select dream --lren-init slow --lren-dream 12 --lren-ema 6 12 36 72 144"
+PPO_LREN = (f"python Ctrl_test.py all --out {R} {{CTRL}} {{FIXD}} --minibatch 256 --workers {{workers}} "
+            f"--device {{device}} --seeds 3 --memories {{LREN}}")
+for pen in ("0", "0.25", "0.5"):
+    tag = "pen" + pen.replace(".", "")
+    STEPS += [
+        dict(id=f"bal400.{tag}.models", after=["bal400.ctrl"], hours=0.0, note="reuse the fitted V and M",
+             cmd=copy_models(f"{R}/ctrl_{tag}")),
+        dict(id=f"bal400.{tag}", after=[f"bal400.{tag}.models"], hours=5,
+             note=f"routing vs outage trade-off: --ugv-penalty {pen} (1.0 = bal400.ctrl)",
+             cmd=_split(f"{PPO_LREN} --ugv-penalty {pen} --ctrl-out {R}/ctrl_{tag}")),
+    ]
+STEPS += [
+    dict(id="bal400.near16.models", after=["bal400.ctrl"], hours=0.0, note="reuse the fitted V and M",
+         cmd=copy_models(f"{R}/ctrl_near16")),
+    dict(id="bal400.near16", after=["bal400.near16.models"], hours=5,
+         note="wider destination set: 16 nearest chargers (auto is about 11 here)",
+         cmd=_split(f"{PPO_LREN} --near-ch 16 --ctrl-out {R}/ctrl_near16")),
+    dict(id="offline.ema144", after=["bal400.collect"], hours=6,
+         note="LREN with slower averages (6 12 36 72 144 steps) for long gaps between visits",
+         cmd=_split(f"python Lyap_test.py all --out {R} --seeds 3 --arms lren --gammas 30 {EMA_SLOW} --k-token 16 "
+                    f"--lyap-out {R}/lyap_ema144 --device {{device}}")),
+    dict(id="bal400.ema144", after=["offline.ema144", "bal400.ctrl"], when=ema_improved, hours=8,
+         note="PPO on the slower-average LREN (only if it improved offline)",
+         cmd=_split(f"python Ctrl_test.py all --out {R} {{CTRL}} {EMA_SLOW} --minibatch 256 --workers {{workers}} "
+                    f"--device {{device}} --seeds 3 --memories {{LREN}} --ctrl-out {R}/ctrl_ema144")),
 ]
