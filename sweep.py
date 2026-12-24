@@ -160,14 +160,21 @@ def collate(a):
         for p in sorted(glob.glob(os.path.join(a.root, "**", fname), recursive=True)):
             if os.path.abspath(p).startswith(out + os.sep):
                 continue
-            d = pd.read_csv(p)
-            folder = os.path.relpath(os.path.dirname(p), a.root)
-            d.insert(0, "folder", folder)
+            try:
+                d = pd.read_csv(p)
+            except (pd.errors.EmptyDataError, pd.errors.ParserError) as e:
+                print(f"collate: skipped {os.path.relpath(p, a.root)} ({type(e).__name__}: an empty or unreadable "
+                      "file, e.g. a paired table from a folder with a single arm)", flush=True)
+                continue
+            if d.empty:
+                continue
+            tags = {"folder": os.path.relpath(os.path.dirname(p), a.root)}
             man = os.path.join(os.path.dirname(p), "manifest.json")
             if os.path.exists(man):
                 m = json.load(open(man))
                 for k in ("area_km2", "uavs", "satellite_docks", "shade", "chg_energy", "code"):
-                    d.insert(1, k, str(m.get(k)) if isinstance(m.get(k), list) else m.get(k))
+                    tags[k] = str(m.get(k)) if isinstance(m.get(k), list) else m.get(k)
+            d = pd.concat([pd.DataFrame({k: [v] * len(d) for k, v in tags.items()}), d.reset_index(drop=True)], axis=1)
             rows.append(d)
         if rows:
             r = pd.concat(rows, ignore_index=True)
@@ -238,10 +245,13 @@ def main(argv=None):
         if st == "failed" and a.stop_on_error:
             log(a, "stopping (--stop-on-error)")
             break
-    if not a.dry_run:
-        collate(a)
     n = {k: sum(v == k for v in state.values()) for k in ("done", "failed", "skipped", "waiting")}
     log(a, "sweep end: " + ", ".join(f"{v} {k}" for k, v in n.items() if v))
+    if not a.dry_run:
+        try:
+            collate(a)
+        except Exception as e:                            # the runs are safe on disk; only the merged tables failed
+            log(a, f"collate failed ({type(e).__name__}: {e}); rerun with --collate")
 
 
 if __name__ == "__main__":
