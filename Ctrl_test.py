@@ -149,7 +149,7 @@ METRICS = ["r_tgt", "r_chg", "peak_aoi", "avg_aoi", "data_mb", "deaths", "ugv_ou
 CTRL_KEYS = ("k_token", "k_map", "linear_map", "h_dim", "warm_start", "bc_episodes", "bc_epochs", "teacher_soc",
              "ugv_penalty", "credit", "gamma", "lam", "clip", "ppo_epochs", "minibatch", "lr", "ent", "vcoef",
              "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch",
-             "chg_energy", "oracle_intent", "mem_seeds")
+             "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info")
 MEM_KEYS = ("hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim", "attn_heads", "attn_layers", "attn_c",
             "penalty", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr", "dock_m", "map_max_train",
             "lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse", "lren_dream",
@@ -212,6 +212,18 @@ def parse(argv=None):
                    help="oracle arms: fresh = every true destination counts as just heard (the original rule, which "
                         "over-excludes chargers with large fleets); expire = a destination ages from when it was chosen, "
                         "with the same --intent-min expiry as heard ones")
+    p.add_argument("--priv", choices=("none", "critic", "actor"), default="none",
+                   help="privileged information from the simulator's true state, per charger: true peak and average "
+                        "AoI, data waiting, UGV battery, and how many UAVs are truly heading there. none = the "
+                        "controller as published. critic = a centralized critic (MAPPO-style, CTDE): only the value "
+                        "heads see it, during training; the policy is unchanged and deployable. actor = the policy "
+                        "sees it too (NOT deployable): an upper bound that measures what the learner can do with "
+                        "greedy's information, to separate the information limit from the learner")
+    p.add_argument("--teacher-info", choices=("local", "full"), default="local",
+                   help="warm-start teacher: local = greedy on the UAV's own knowledge (published); full = greedy on "
+                        "the simulator's true AoI and true destinations (a privileged teacher, as in 'learning by "
+                        "cheating'): the student policy still sees only its local features, then PPO fine-tunes it. "
+                        "--priv actor always uses the full teacher")
     p.add_argument("--mem-seeds", type=int, default=0,
                    help="memory fits shared by the controller seeds: controller seed s uses memory seed s mod N. "
                         "0 = one memory fit per controller seed (default)")
@@ -603,12 +615,21 @@ class OnlineWM:
 # ==============================================================================================
 # Controller
 # ==============================================================================================
+PRIV_DIM = 5
+
+
 class Controller(nn.Module):
     """Shared per-charger encoder over the world model's output; destination = softmax over chargers;
     charge | destination; two values. No other input."""
 
-    def __init__(s, dc, nC, H=64):
+    def __init__(s, dc, nC, H=64, priv="none", dp=0):
         super().__init__()
+        s.priv, s.dp = priv, dp
+        if priv == "actor":
+            dc = dc + dp                                   # the policy reads the privileged columns as well
+        if priv == "critic":                               # centralized critic: its own encoder over [F, P]
+            s.cenc = nn.Sequential(nn.Linear(dc + dp, 2 * H), nn.Tanh(), nn.Linear(2 * H, H), nn.Tanh())
+            s.cval = nn.Sequential(nn.Linear(2 * H, H), nn.Tanh(), nn.Linear(H, 2))
         s.enc = nn.Sequential(nn.Linear(dc, 2 * H), nn.Tanh(), nn.Linear(2 * H, H), nn.Tanh())
         s.ctx = nn.Sequential(nn.Linear(2 * H, H), nn.Tanh())
         s.dest = nn.Sequential(nn.Linear(2 * H, H), nn.Tanh(), nn.Linear(H, 1))
@@ -633,6 +654,17 @@ class Controller(nn.Module):
     def value(s, q):
         return s.val(q)
 
+    def critic(s, F, P, mask, here, q):
+        """Both values. With a centralized critic they come from [F, P] pooled over the allowed chargers and the
+        current one; otherwise from the policy's context q (the published controller)."""
+        if s.priv != "critic":
+            return s.val(q)
+        e = s.cenc(torch.cat([F, P], -1))
+        ar = torch.arange(F.shape[1], device=F.device)[None]
+        valid = (mask | (ar == here[:, None])).float()
+        pool = (e * valid[..., None]).sum(1) / valid.sum(1, keepdim=True).clamp(min=1.0)
+        return s.cval(torch.cat([e[torch.arange(len(F)), here], pool], -1))
+
 
 class CtrlAgent:
     """VisitPolicy-compatible: the simulator calls act() while a UAV sits at a charger with nothing to sweep.
@@ -641,6 +673,7 @@ class CtrlAgent:
 
     def __init__(s, net, wm, charges, sample, dest=None, near="0"):
         s.net, s.wm, s.charges, s.sample, s.dest, s.near = net, wm, charges, sample, dest, near
+        s.priv = getattr(net, "priv", "none") if net is not None else "none"
         s.uav, s.commit, s.records, s.dec_time = None, {}, [], 0.0
 
     def start(s, chs, uavs, is_base, t_ref, know):
@@ -660,15 +693,38 @@ class CtrlAgent:
         mask = s.allowed[here].copy()
         return F, mask
 
+    def privileged(s, i):
+        """P (K, 5) from the simulator's true state (the information full-knowledge greedy uses): peak AoI / 720,
+        average AoI / 720, share of the fleet's data waiting there, UGV battery / 100 (1 for grid chargers), share of
+        the other UAVs truly heading there."""
+        st = np.asarray(s.uavs[i].state, float)
+        K = s.K
+        P = np.zeros((K, PRIV_DIM), np.float32)
+        n = min(K, len(st) - 1)
+        tot = max(float(st[1:n + 1, 1].sum()), 1.0)
+        P[:n, 0] = np.clip(st[1:n + 1, 2] / 720.0, 0, 1)
+        P[:n, 1] = np.clip(st[1:n + 1, 3] / 720.0, 0, 1)
+        P[:n, 2] = st[1:n + 1, 1] / tot
+        P[:, 3] = [1.0 if s.is_base[c] else ch.stored_energy / 100.0 for c, ch in enumerate(s.chs)]
+        U = len(s.uavs)
+        for j, v in enumerate(s.uavs):
+            if j != i and not v.crash and v.targetHead is not None and 0 <= v.targetHead.cluster_num < K:
+                P[v.targetHead.cluster_num, 4] += 1.0 / max(U - 1, 1)
+        return P
+
     def decide(s, F, mask, here):
         with torch.no_grad():
-            logit, q, e, eh = s.net(torch.from_numpy(F)[None], torch.from_numpy(mask)[None], torch.tensor([here]))
+            Ft, Mt, Ht = torch.from_numpy(F)[None], torch.from_numpy(mask)[None], torch.tensor([here])
+            Pt = torch.from_numpy(s._P)[None] if s._P is not None else None
+            Fin = torch.cat([Ft, Pt], -1) if s.priv == "actor" else Ft
+            logit, q, e, eh = s.net(Fin, Mt, Ht)
             pd_ = torch.distributions.Categorical(logits=logit[0])
             d = int(pd_.sample()) if s.sample else int(logit[0].argmax())
             cl = s.net.charge_logits(q, e, eh, torch.tensor([d]))[0]
             pc = torch.distributions.Categorical(logits=cl)
             c = int(pc.sample()) if s.sample else int(cl.argmax())
-            return d, c, float(pd_.log_prob(torch.tensor(d))), float(pc.log_prob(torch.tensor(c))), s.net.value(q)[0].numpy()
+            v = s.net.critic(Ft, Pt, Mt, Ht, q)[0].numpy() if s.priv == "critic" else s.net.value(q)[0].numpy()
+            return d, c, float(pd_.log_prob(torch.tensor(d))), float(pc.log_prob(torch.tensor(c))), v
 
     def act(s, state):
         u = s.uav
@@ -681,6 +737,7 @@ class CtrlAgent:
         F, mask = s.features(i, here)
         if not mask.any():
             return here
+        s._P = s.privileged(i) if s.priv != "none" else None
         d, c, lpd, lpc, v = s.decide(F, mask, here)
         s.dec_time += time.perf_counter() - t0
         return s.commit_to(u, i, here, F, mask, d, c, lpd, lpc, v)
@@ -692,8 +749,11 @@ class CtrlAgent:
             u.p_count = max(u.p_count, minutes + 1)     # set_dest takes one off before the exit check
         s.commit[id(u)] = dict(here=u.target, dest=d)
         s.know.announce(i, d, s.t_ref[0])
+        P = getattr(s, "_P", None)
+        if P is None and getattr(s, "record_priv", False):
+            P = s.privileged(i)
         s.records.append(dict(F=F, mask=mask, here=here, d=d, c=c, lpd=lpd, lpc=lpc, v=v, t=s.t_ref[0], uav=i,
-                              minutes=minutes))
+                              minutes=minutes, P=P))
         return d
 
 
@@ -721,8 +781,13 @@ class TeacherAgent(CtrlAgent):
         if not mask.any():
             return here
         mins = np.array([ablation.leg_minutes(math.hypot(s.xy[c, 0] - u.id_x, s.xy[c, 1] - u.id_y)) for c in range(s.K)])
-        free = mask & (F[:, -1] * (len(s.uavs) - 1) < 0.5)    # skip chargers it forecasts others heading to
-        score = np.where(free if free.any() else mask, s.know.estP[i] - mins, -np.inf)
+        if getattr(s, "privileged_teacher", False):        # --priv actor: the teacher uses greedy's information
+            P = s.privileged(i)
+            free = mask & (P[:, 4] * (len(s.uavs) - 1) < 0.5)
+            score = np.where(free if free.any() else mask, P[:, 0] * 720.0 - mins, -np.inf)
+        else:
+            free = mask & (F[:, -1] * (len(s.uavs) - 1) < 0.5)    # skip chargers it forecasts others heading to
+            score = np.where(free if free.any() else mask, s.know.estP[i] - mins, -np.inf)
         d = int(np.argmax(score))
         after = u.state[0][2] - CFG.tour_margin * ablation.minutes_pct(mins[d])
         low = not s.is_base[here] and u.known_charge(s.chs[here]) <= 20.0
@@ -1003,9 +1068,10 @@ def base_arm(mem):
     return mem[len(ORACLE):] if mem and mem.startswith(ORACLE) else mem
 
 
-def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0"):
+def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0", priv="none", teacher_info="local"):
     torch.set_num_threads(1)
-    _W.update(b=b, charges=CHARGE_SETS.get(charging), oracle=bool(mem and mem.startswith(ORACLE)), near=near)
+    _W.update(b=b, charges=CHARGE_SETS.get(charging), oracle=bool(mem and mem.startswith(ORACLE)), near=near,
+              priv=priv, teacher_info=teacher_info)
     mem = base_arm(mem)
     if mem is None:
         return
@@ -1017,7 +1083,7 @@ def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0"):
     _W["dest"] = DestNet(dd["f"])
     _W["dest"].load_state_dict(dd["state"])
     _W["dest"].eval()
-    _W["net"] = Controller(dc, len(_W["charges"]), hidden)
+    _W["net"] = Controller(dc, len(_W["charges"]), hidden, priv, PRIV_DIM)
     _W["net"].eval()
 
 
@@ -1032,8 +1098,10 @@ def _rollout(job):
             torch.manual_seed(world)
             out = run_world(world, _W["b"], agent, _W["wm"], _W["oracle"])
         elif kind == "teacher":                                # weights = --teacher-soc here
-            out = run_world(world, _W["b"], TeacherAgent(_W["wm"], _W["charges"], weights, _W["dest"], _W["near"]),
-                            _W["wm"], _W["oracle"])
+            ta = TeacherAgent(_W["wm"], _W["charges"], weights, _W["dest"], _W["near"])
+            ta.record_priv = _W.get("priv", "none") != "none"
+            ta.privileged_teacher = _W.get("priv", "none") == "actor" or _W.get("teacher_info") == "full"
+            out = run_world(world, _W["b"], ta, _W["wm"], _W["oracle"])
         else:
             out = run_world(world, _W["b"], BaselineAgent(kind))
     out["world"] = world
@@ -1044,7 +1112,7 @@ def pool(a, mem, seed, charging, b):
     import multiprocessing as mp
     return ProcessPoolExecutor(a.workers, mp_context=mp.get_context("spawn"), initializer=_init_worker,
                                initargs=(a.ctrl_out, mem, mem_seed(a, seed), charging, b, a.ctrl_hidden, a.h_dim,
-                                         a.near_ch))
+                                         a.near_ch, getattr(a, "priv", "none"), getattr(a, "teacher_info", "local")))
 
 
 # ==============================================================================================
@@ -1089,12 +1157,26 @@ def batch_tensors(rows, dev):
     n = len(rows)
     F = np.zeros((n, Kmax, dc), np.float32)
     Mk = np.zeros((n, Kmax), bool)
+    Pp = np.zeros((n, Kmax, PRIV_DIM), np.float32)
     for i, r in enumerate(rows):
         k = len(r["mask"])
         F[i, :k], Mk[i, :k] = r["F"], r["mask"]
+        if r.get("P") is not None:
+            Pp[i, :k] = r["P"]
     st = lambda key, dt=np.float32: torch.tensor(np.array([r[key] for r in rows], dt), device=dev)
-    return dict(F=torch.tensor(F, device=dev), mask=torch.tensor(Mk, device=dev), here=st("here", np.int64),
+    return dict(F=torch.tensor(F, device=dev), P=torch.tensor(Pp, device=dev), mask=torch.tensor(Mk, device=dev),
+                here=st("here", np.int64),
                 d=st("d", np.int64), c=st("c", np.int64), lpd=st("lpd"), lpc=st("lpc"), adv=st("adv"), ret=st("ret"))
+
+
+def actor_in(net, B, idx):
+    return torch.cat([B["F"][idx], B["P"][idx]], -1) if getattr(net, "priv", "none") == "actor" else B["F"][idx]
+
+
+def critic_out(net, B, idx, q):
+    if getattr(net, "priv", "none") == "critic":
+        return net.critic(B["F"][idx], B["P"][idx], B["mask"][idx], B["here"][idx], q)
+    return net.value(q)
 
 
 def ppo_update(net, opt, rows, a, dev):
@@ -1105,7 +1187,7 @@ def ppo_update(net, opt, rows, a, dev):
     stats = []
     for _ in range(a.ppo_epochs):
         for idx in torch.randperm(n, device=dev).split(a.minibatch):
-            logit, q, e, eh = net(B["F"][idx], B["mask"][idx], B["here"][idx])
+            logit, q, e, eh = net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx])
             pd_ = torch.distributions.Categorical(logits=logit)
             cl = net.charge_logits(q, e, eh, B["d"][idx])
             pc = torch.distributions.Categorical(logits=cl)
@@ -1114,7 +1196,7 @@ def ppo_update(net, opt, rows, a, dev):
                                            (pc.log_prob(B["c"][idx]), B["lpc"][idx], adv[idx, 1], pc.entropy())):
                 ratio = (lp_new - lp_old).exp()
                 loss = loss - torch.min(ratio * A, ratio.clamp(1 - a.clip, 1 + a.clip) * A).mean() - a.ent * ent.mean()
-            vloss = ((net.value(q) - B["ret"][idx]) ** 2).mean()
+            vloss = ((critic_out(net, B, idx, q) - B["ret"][idx]) ** 2).mean()
             loss = loss + a.vcoef * vloss
             opt.zero_grad()
             loss.backward()
@@ -1135,16 +1217,18 @@ def warm_start(net, a, ex, seed, dev, tag):
     net.train()
     for _ in range(a.bc_epochs):
         for idx in torch.randperm(len(rows), device=dev).split(a.minibatch):
-            logit, q, e, eh = net(B["F"][idx], B["mask"][idx], B["here"][idx])
+            logit, q, e, eh = net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx])
             cl = net.charge_logits(q, e, eh, B["d"][idx])
-            loss = ce(logit, B["d"][idx]) + ce(cl, B["c"][idx]) + a.vcoef * ((net.value(q) - B["ret"][idx]) ** 2).mean()
+            loss = ce(logit, B["d"][idx]) + ce(cl, B["c"][idx]) + a.vcoef * ((critic_out(net, B, idx, q) -
+                                                                              B["ret"][idx]) ** 2).mean()
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(net.parameters(), 0.5)
             opt.step()
     net.eval()
     with torch.no_grad():
-        logit, q, e, eh = net(B["F"], B["mask"], B["here"])
+        allx = torch.arange(len(rows), device=dev)
+        logit, q, e, eh = net(actor_in(net, B, allx), B["mask"], B["here"])
         acc_d = (logit.argmax(1) == B["d"]).float().mean().item()
         acc_c = (net.charge_logits(q, e, eh, B["d"]).argmax(1) == B["c"]).float().mean().item()
     m = pd.DataFrame([ep["metrics"] for ep in eps]).mean(numeric_only=True)
@@ -1168,7 +1252,8 @@ def train_one(a, b, mem, charging, seed):
     torch.manual_seed(seed)
     vis = pickle.load(open(os.path.join(a.ctrl_out, "models", "vision.pkl"), "rb"))
     hd = h_width(a, mem, seed)
-    net = Controller(vis["k_token"] + vis["k_map"] + hd + 1, len(CHARGE_SETS[charging]), a.ctrl_hidden).to(dev)
+    net = Controller(vis["k_token"] + vis["k_map"] + hd + 1, len(CHARGE_SETS[charging]), a.ctrl_hidden,
+                     a.priv, PRIV_DIM).to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     done = 0
     if os.path.exists(ckpt):
@@ -1224,7 +1309,7 @@ def train_one(a, b, mem, charging, seed):
             torch.save(dict(net=net.state_dict(), opt=opt.state_dict(), episodes=done, best=best), ckpt)
     keep = best["net"] if best["net"] is not None else weights()
     torch.save(dict(net={k: torch.as_tensor(v) for k, v in keep.items()}, mem=mem, charging=charging, seed=seed,
-                    hidden=a.ctrl_hidden, best_episodes=best["episodes"], val_r_tgt=best["score"]), final)
+                    hidden=a.ctrl_hidden, priv=a.priv, best_episodes=best["episodes"], val_r_tgt=best["score"]), final)
     print(f"train {tag}: kept the policy from episode {best['episodes']} (validation r_tgt {best['score']:.3f})",
           flush=True)
     os.remove(ckpt)
@@ -1274,6 +1359,7 @@ def write_manifest(a, b):
                                    for k in ("woodlot_frac", "tree_cover", "hedgerow_m")) else "trees"
     m.update(data=os.path.abspath(a.out), ctrl_out=os.path.abspath(a.ctrl_out), code=code_hash(),
              chg_energy=a.chg_energy, oracle_intent=a.oracle_intent, mem_seeds=a.mem_seeds, near_ch=a.near_ch,
+             priv=a.priv, teacher_info=a.teacher_info,
              latent_bits=getattr(a, "latent_bits", 8), train_episodes=a.train_episodes, minibatch=a.minibatch)
     p = os.path.join(a.ctrl_out, "manifest.json")
     old = json.load(open(p)) if os.path.exists(p) else {}

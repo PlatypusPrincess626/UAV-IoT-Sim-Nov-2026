@@ -186,7 +186,8 @@ def collate(a):
             man = os.path.join(os.path.dirname(p), "manifest.json")
             if os.path.exists(man):
                 m = json.load(open(man))
-                for k in ("area_km2", "uavs", "satellite_docks", "shade", "chg_energy", "code"):
+                for k in ("area_km2", "uavs", "satellite_docks", "shade", "chg_energy", "priv", "teacher_info",
+                          "ugv_penalty", "near_ch", "code"):
                     tags[k] = str(m.get(k)) if isinstance(m.get(k), list) else m.get(k)
             d = pd.concat([pd.DataFrame({k: [v] * len(d) for k, v in tags.items()}), d.reset_index(drop=True)], axis=1)
             rows.append(d)

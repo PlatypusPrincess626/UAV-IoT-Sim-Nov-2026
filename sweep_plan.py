@@ -181,6 +181,9 @@ STEPS += [
     dict(id="sota.diamond", after=["bal400.collect"], hours=4, note="DIAMOND diffusion as the V arm (compression tests)",
          cmd=_split(f"python VAE_test.py run --out {R} --methods diamond --ch-budgets 8 16 32 --map-budgets 32 128 "
                     f"--seeds 3 --device {{device}}")),
+    dict(id="sota.diamond_report", after=["sota.diamond"], hours=0.05,
+         note="rebuild summary_ch/map.csv and report.png with DIAMOND's rows ('run' alone does not)",
+         cmd=_split(f"python VAE_test.py report --out {R}")),
     dict(id="sota.diamond_mem", after=["sota.diamond", "bal400.mem"], hours=3,
          note="M on DIAMOND's latents vs PCA and VAE (Mem_test)",
          cmd=_split(f"python Mem_test.py all --out {R} --k-token 16 --diamond --device {{device}}")),
@@ -188,11 +191,13 @@ STEPS += [
 
 
 # 9. Balanced-farm follow-ups at the reference cell (400 km^2 balanced), LREN, 3 seeds each
-def copy_models(dst):
-    """Reuse bal400.ctrl's fitted V, M (seeds 0-2) and destination forecast in another controller folder, so a
-    controller-only change (penalty, candidate set) does not refit the memories. Existing files are kept."""
-    return ["bash", "-c", f"mkdir -p {dst}/models && cp -n {R}/controller/models/* {dst}/models/ && "
-                          f"cp -n {R}/controller/fit_config.json {dst}/ 2>/dev/null; true"]
+def copy_models(dst, src=None):
+    """Reuse a cell's fitted V, M and destination forecast (bal400.ctrl's by default) in another controller folder,
+    so a controller-only change (penalty, candidate set, critic, teacher) does not refit the memories. Existing
+    files are kept."""
+    src = src or f"{R}/controller"
+    return ["bash", "-c", f"mkdir -p {dst}/models && cp -n {src}/models/* {dst}/models/ && "
+                          f"cp -n {src}/fit_config.json {dst}/ 2>/dev/null; true"]
 
 
 def ema_improved(root):
@@ -243,3 +248,27 @@ STEPS += [
          cmd=_split(f"python Ctrl_test.py all --out {R} {{CTRL}} {EMA_SLOW} --minibatch 256 --workers {{workers}} "
                     f"--device {{device}} --seeds 3 --memories {{LREN}} --ctrl-out {R}/ctrl_ema144")),
 ]
+
+
+# 10. Is PPO the limit? (LREN, 3 seeds, at the reference cell and on the dense farm; memories reused)
+#   privactor  the policy also sees the simulator's true AoI and destinations (greedy's information; NOT deployable):
+#              reaching greedy (0.232 balanced) means the gap is information, not the learner
+#   mappo      centralized critic (MAPPO-style): only the value heads see that information, during training;
+#              the deployed policy is unchanged. The standard fix for many agents learning at once
+#   fullteach  warm start from a full-information greedy teacher, then PPO ("learning by cheating"); deployable
+D = "{root}/ab_400_dense"
+LEARNER = {"privactor": "--priv actor", "mappo": "--priv critic", "fullteach": "--teacher-info full"}
+for cell, data, mb, h in (("bal400", R, 256, 4), ("dense", D, 2048, 6)):
+    for tag, flags in LEARNER.items():
+        out = f"{data}/ctrl_{tag}"
+        STEPS += [
+            dict(id=f"{cell}.{tag}.models", after=[f"{cell}.ctrl"], hours=0.0, note="reuse the fitted V and M",
+                 cmd=copy_models(out, f"{data}/controller")),
+            dict(id=f"{cell}.{tag}", after=[f"{cell}.{tag}.models"], hours=h,
+                 note={"privactor": "PPO with greedy's information in the policy (upper bound, not deployable)",
+                       "mappo": "PPO with a centralized critic (deployable policy)",
+                       "fullteach": "PPO warm-started from a full-information teacher (deployable policy)"}[tag],
+                 cmd=_split(f"python Ctrl_test.py all --out {data} {{CTRL}} {{FIXD}} --minibatch {mb} "
+                            f"--workers {{workers}} --device {{device}} --seeds 3 --memories {{LREN}} {flags} "
+                            f"--ctrl-out {out}")),
+        ]
