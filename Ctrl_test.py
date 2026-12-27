@@ -149,7 +149,7 @@ METRICS = ["r_tgt", "r_chg", "peak_aoi", "avg_aoi", "data_mb", "deaths", "ugv_ou
 CTRL_KEYS = ("k_token", "k_map", "linear_map", "h_dim", "warm_start", "bc_episodes", "bc_epochs", "teacher_soc",
              "ugv_penalty", "credit", "gamma", "lam", "clip", "ppo_epochs", "minibatch", "lr", "ent", "vcoef",
              "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch",
-             "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info")
+             "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info", "shield_info")
 MEM_KEYS = ("hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim", "attn_heads", "attn_layers", "attn_c",
             "penalty", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr", "dock_m", "map_max_train",
             "lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse", "lren_dream",
@@ -224,6 +224,12 @@ def parse(argv=None):
                         "the simulator's true AoI and true destinations (a privileged teacher, as in 'learning by "
                         "cheating'): the student policy still sees only its local features, then PPO fine-tunes it. "
                         "--priv actor always uses the full teacher")
+    p.add_argument("--shield-info", choices=("local", "true"), default="local",
+                   help="UGV charge the shield and charger diversion read (devices_uav.known_charge), for every "
+                        "policy in the run, baselines included: local = each UAV's own reading (published); true = "
+                        "every UAV holds every UGV's true charge each minute, as the oracle arms do. Isolates how much "
+                        "of the oracle arms' lead comes from the low-level charging rules rather than the destination "
+                        "policy (a diagnostic, not deployable)")
     p.add_argument("--mem-seeds", type=int, default=0,
                    help="memory fits shared by the controller seeds: controller seed s uses memory seed s mod N. "
                         "0 = one memory fit per controller seed (default)")
@@ -244,6 +250,7 @@ def parse(argv=None):
         b.max_train, b.max_eval = 5000, 5000
     world_settings(a, b)
     b.chg_energy, b.teacher_soc_need, b.oracle_intent = a.chg_energy, a.teacher_soc, a.oracle_intent
+    b.shield_info = getattr(a, "shield_info", "local")
     return a, b
 
 
@@ -935,6 +942,7 @@ def run_world(world_seed, b, agent, wm=None, oracle=False):
     know = (OracleKnowledge if oracle else V.UAVKnowledge)(env, chs, uavs, T, b.uav_alt, b.plora_m, b.intent_min)
     know.expire = getattr(b, "oracle_intent", "fresh") == "expire"
     need_mode = getattr(b, "chg_energy", "raw") == "need"
+    true_shield = getattr(b, "shield_info", "local") == "true"
     r_chg_tr = np.zeros((U, T))                # the energy term the charge head trains on (raw or need-capped)
     if wm is not None:
         wm.start(env, chs, uavs, info["doy"], T, cluster_size, charger_m, len(V.CH_FEATS))
@@ -1039,6 +1047,10 @@ def run_world(world_seed, b, agent, wm=None, oracle=False):
         d_aoi[:, t] = np.where(dead, 0.0, d_chg)
         peak_t[t], avg_t[t] = peaks.max(), avgs.mean()
         know.update(t, dead, age)                    # same place in the minute as VAE_test.run_episode
+        if true_shield:                              # --shield-info true: true UGV charge for the shield only
+            soc_true = {c: (100.0 if is_base[c] else float(ch.stored_energy)) for c, ch in enumerate(chs)}
+            for u in uavs:
+                u.known_soc = dict(soc_true)
         if wm is not None:
             soc = np.array([0.0 if dead[i] else u.state[0][2] for i, u in enumerate(uavs)], np.float32)
             dk = np.array([u.target.cluster_num if (not dead[i] and u.target is not None and u.target.type == 2
@@ -1359,7 +1371,7 @@ def write_manifest(a, b):
                                    for k in ("woodlot_frac", "tree_cover", "hedgerow_m")) else "trees"
     m.update(data=os.path.abspath(a.out), ctrl_out=os.path.abspath(a.ctrl_out), code=code_hash(),
              chg_energy=a.chg_energy, oracle_intent=a.oracle_intent, mem_seeds=a.mem_seeds, near_ch=a.near_ch,
-             priv=a.priv, teacher_info=a.teacher_info,
+             priv=a.priv, teacher_info=a.teacher_info, shield_info=a.shield_info,
              latent_bits=getattr(a, "latent_bits", 8), train_episodes=a.train_episodes, minibatch=a.minibatch)
     p = os.path.join(a.ctrl_out, "manifest.json")
     old = json.load(open(p)) if os.path.exists(p) else {}

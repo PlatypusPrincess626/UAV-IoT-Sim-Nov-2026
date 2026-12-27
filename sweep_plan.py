@@ -272,3 +272,34 @@ for cell, data, mb, h in (("bal400", R, 256, 4), ("dense", D, 2048, 6)):
                             f"--workers {{workers}} --device {{device}} --seeds 3 --memories {{LREN}} {flags} "
                             f"--ctrl-out {out}")),
         ]
+
+
+# 11. Follow-ups to section 10 (LREN, 3 seeds, memories reused)
+#   Balanced: the privileged actor already saw true AoI, UGV charge and every UAV's true destination and still
+#   stopped at 0.226, while the oracle arm reached 0.230. The oracle arm also gives the shield and charger diversion
+#   (devices_uav.known_charge) every UGV's true charge; the controller arms do not. --shield-info true gives every
+#   policy in the run (greedy and the other baselines included) that alone, to see whether the remaining gap sits
+#   in the low-level charging rules rather than in the destination policy.
+#   Dense: privactor (which already warm-starts from the full-information teacher) and fullteach started far below
+#   plain PPO after the warm start (0.316 / 0.310 vs 0.396) and were still rising at 600 episodes; rerun them for
+#   1200 episodes so the upper bound and the deployable variant have time to converge.
+FOLLOW = [
+    ("bal400", R, 256, 5, "shield", "--shield-info true",
+     "true UGV charge for the shield and diversion only, every policy in the run (diagnostic)"),
+    ("bal400", R, 256, 5, "privshield", "--priv actor --shield-info true",
+     "privileged actor plus true UGV charge for the shield (upper bound, not deployable)"),
+    ("dense", D, 2048, 12, "privactor1200", "--priv actor --train-episodes 1200",
+     "privileged actor with full-information warm start, 1200 episodes (upper bound, not deployable)"),
+    ("dense", D, 2048, 12, "fullteach1200", "--teacher-info full --train-episodes 1200",
+     "full-information teacher warm start, 1200 episodes (deployable policy)"),
+]
+for cell, data, mb, h, tag, flags, note in FOLLOW:
+    out = f"{data}/ctrl_{tag}"
+    STEPS += [
+        dict(id=f"{cell}.{tag}.models", after=[f"{cell}.ctrl"], hours=0.0, note="reuse the fitted V and M",
+             cmd=copy_models(out, f"{data}/controller")),
+        dict(id=f"{cell}.{tag}", after=[f"{cell}.{tag}.models"], hours=h, note=note,
+             cmd=_split(f"python Ctrl_test.py all --out {data} {{CTRL}} {{FIXD}} --minibatch {mb} "
+                        f"--workers {{workers}} --device {{device}} --seeds 3 --memories {{LREN}} {flags} "
+                        f"--ctrl-out {out}")),
+    ]
