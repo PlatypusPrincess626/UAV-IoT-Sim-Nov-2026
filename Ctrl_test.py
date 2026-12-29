@@ -151,7 +151,7 @@ CTRL_KEYS = ("k_token", "k_map", "linear_map", "h_dim", "warm_start", "bc_episod
              "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch",
              "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info", "shield_info", "encoder", "attn_peers", "learner",
              "replay", "dqn_replay_ratio", "dqn_tau", "dqn_eps_start", "dqn_eps_end", "dqn_eps_frac", "dqn_margin",
-             "dqn_pretrain")
+             "dqn_pretrain", "dqn_demo_frac", "dqn_demo_cap")
 MEM_KEYS = ("hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim", "attn_heads", "attn_layers", "attn_c",
             "penalty", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr", "dock_m", "map_max_train",
             "lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse", "lren_dream",
@@ -251,9 +251,13 @@ def parse(argv=None):
     p.add_argument("--dqn-eps-start", type=float, default=0.2)
     p.add_argument("--dqn-eps-end", type=float, default=0.02)
     p.add_argument("--dqn-eps-frac", type=float, default=0.5, help="ddqn: share of training over which epsilon decays")
-    p.add_argument("--dqn-margin", type=float, default=0.3,
+    p.add_argument("--dqn-margin", type=float, default=1.0,
                    help="ddqn: DQfD margin on teacher decisions, in reward standard deviations (0 = off)")
-    p.add_argument("--dqn-pretrain", type=int, default=1000, help="ddqn: updates on the teacher replay before training")
+    p.add_argument("--dqn-pretrain", type=int, default=2000, help="ddqn: updates on the teacher replay before training")
+    p.add_argument("--dqn-demo-frac", type=float, default=0.25,
+                   help="ddqn: share of every minibatch drawn from the teacher decisions, which stay for the whole run")
+    p.add_argument("--dqn-demo-cap", type=int, default=60_000,
+                   help="ddqn: teacher decisions kept (whole episodes; a dense farm's 48 episodes hold ~290k)")
     p.add_argument("--mem-seeds", type=int, default=0,
                    help="memory fits shared by the controller seeds: controller seed s uses memory seed s mod N. "
                         "0 = one memory fit per controller seed (default)")
@@ -269,7 +273,7 @@ def parse(argv=None):
     if a.quick:
         a.train_episodes, a.episodes_per_iter, a.eval_worlds, a.ppo_epochs = 4, 2, 2, 2
         a.val_worlds, a.val_every, a.bc_episodes, a.bc_epochs = 2, 2, 2, 2
-        a.dqn_pretrain = 4
+        a.dqn_pretrain, a.dqn_demo_cap = 4, 600
         a.mem_epochs = a.lren_epochs = 2
         a.max_train, a.max_eval, a.map_max_train = 5000, 5000, 3000
         b.max_train, b.max_eval = 5000, 5000
@@ -1345,6 +1349,19 @@ def ppo_update(net, opt, rows, a, dev):
     return np.mean(stats, 0)
 
 
+def match_teacher(net, B, n, dev, chunk=2048):
+    """Share of decisions where the network's top destination, and its top charge given the teacher's destination,
+    equal the teacher's. In chunks: a single pass over every teacher decision of a dense farm with the attention
+    encoder needs hundreds of GB."""
+    hit_d = hit_c = 0
+    with torch.no_grad():
+        for idx in torch.arange(n, device=dev).split(chunk):
+            logit, q, e, eh = fwd(net, B, idx)
+            hit_d += (logit.argmax(1) == B["d"][idx]).sum().item()
+            hit_c += (net.charge_logits(q, e, eh, B["d"][idx]).argmax(1) == B["c"][idx]).sum().item()
+    return hit_d / max(n, 1), hit_c / max(n, 1)
+
+
 def warm_start(net, a, ex, seed, dev, tag):
     """Imitate the teacher (greedy destination, reserve-rule charge) and fit the values to its returns."""
     worlds = [train_base(seed) + 90_000 + i for i in range(a.bc_episodes)]
@@ -1365,11 +1382,7 @@ def warm_start(net, a, ex, seed, dev, tag):
             nn.utils.clip_grad_norm_(net.parameters(), 0.5)
             opt.step()
     net.eval()
-    with torch.no_grad():
-        allx = torch.arange(len(rows), device=dev)
-        logit, q, e, eh = fwd(net, B, allx)
-        acc_d = (logit.argmax(1) == B["d"]).float().mean().item()
-        acc_c = (net.charge_logits(q, e, eh, B["d"]).argmax(1) == B["c"]).float().mean().item()
+    acc_d, acc_c = match_teacher(net, B, len(rows), dev)
     m = pd.DataFrame([ep["metrics"] for ep in eps]).mean(numeric_only=True)
     L.append(os.path.join(a.ctrl_out, "ctrl_bc.csv"), dict(
         arm=tag.split("__")[0], charging=tag.split("__")[1], seed=seed, episodes=len(eps), decisions=len(rows),
@@ -1567,6 +1580,7 @@ def train_one_ddqn(a, b, mem, charging, seed):
     tgt = copy.deepcopy(net)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     buf = Replay(a.replay)
+    demo_buf = Replay(10 ** 12)          # teacher decisions kept for the whole run (DQfD), up to --dqn-demo-cap
     done, scale = 0, None
     best = dict(score=-np.inf, net=None, episodes=-1)
     if os.path.exists(ckpt):
@@ -1589,11 +1603,19 @@ def train_one_ddqn(a, b, mem, charging, seed):
             for pt, po in zip(tgt.parameters(), net.parameters()):
                 pt.mul_(1 - a.dqn_tau).add_(a.dqn_tau * po)
 
+    def draw(n):
+        nd = n if len(buf) == 0 else (int(round(a.dqn_demo_frac * n)) if len(demo_buf) else 0)
+        rows, nxt = demo_buf.sample(nd, rng) if nd else ([], [])
+        if n - nd:
+            r2, n2 = buf.sample(n - nd, rng)
+            rows, nxt = rows + r2, nxt + n2
+        return rows, nxt
+
     def updates(n):
         net.train()
         ls = []
         for _ in range(n):
-            rows, nxt = buf.sample(a.minibatch, rng)
+            rows, nxt = draw(a.minibatch)
             loss = dqn_loss(net, tgt, rows, nxt, a, dev, scale)
             opt.zero_grad()
             loss.backward()
@@ -1608,19 +1630,29 @@ def train_one_ddqn(a, b, mem, charging, seed):
         if a.warm_start == "greedy" and not os.path.exists(ckpt):
             worlds = [train_base(seed) + 90_000 + i for i in range(a.bc_episodes)]
             eps = list(ex.map(_rollout, [(w, a.teacher_soc, False, "teacher") for w in worlds]))
-            for ep in eps:
-                buf.add(transitions(ep, a, demo=True))
-            rew = np.array([r["rew"] for r in buf.rows.values()])
+            for ep in eps:                     # whole episodes, until the demonstration cap
+                if a.dqn_demo_cap and len(demo_buf) >= a.dqn_demo_cap:
+                    break
+                demo_buf.add(transitions(ep, a, demo=True))
+            rew = np.array([r["rew"] for r in demo_buf.rows.values()])
             scale = torch.tensor(np.maximum(rew.std(0), 1e-6), dtype=torch.float32, device=dev)
             vl = updates(a.dqn_pretrain)
             tgt.load_state_dict(net.state_dict())
+            demo_rows = list(demo_buf.rows.values())
+            acc_d, acc_c = 0.0, 0.0
+            for i in range(0, len(demo_rows), 20_000):              # bounded memory for the check
+                part = demo_rows[i:i + 20_000]
+                ad, ac = match_teacher(net, batch_tensors(part, dev), len(part), dev)
+                acc_d, acc_c = acc_d + ad * len(part), acc_c + ac * len(part)
+            acc_d, acc_c = acc_d / len(demo_rows), acc_c / len(demo_rows)
             score = validate(ex)
             best = dict(score=score, net=weights(), episodes=0)
             L.append(log, dict(arm=mem, charging=charging, seed=seed, episodes=0, val_r_tgt=score, best=True,
                                value_loss=vl))
             m = pd.DataFrame([ep["metrics"] for ep in eps]).mean(numeric_only=True)
-            print(f"train {tag}: DQN warm start on {len(eps)} teacher episodes ({len(buf)} decisions, "
-                  f"{a.dqn_pretrain} updates, teacher r_tgt {m['r_tgt']:.3f}): validation r_tgt {score:.3f}", flush=True)
+            print(f"train {tag}: DQN warm start on {len(eps)} teacher episodes ({len(demo_buf)} decisions kept, "
+                  f"{a.dqn_pretrain} updates, teacher r_tgt {m['r_tgt']:.3f}): match greedy destination {acc_d:.0%}, "
+                  f"charge {acc_c:.0%}; validation r_tgt {score:.3f}", flush=True)
             torch.save(dict(net=net.state_dict(), tgt=tgt.state_dict(), opt=opt.state_dict(), episodes=0,
                             scale=scale, best=best), ckpt)
         while done < a.train_episodes:

@@ -313,7 +313,10 @@ for cell, data, mb, h, tag, flags, note in FOLLOW:
 #   Smoke tests only say whether each trains and roughly where it lands against plain PPO's curve at 120 episodes;
 #   the full 3-seed runs are added once these look sane.
 SMOKE = "--seeds 1 --train-episodes 120 --val-every 60 --eval-worlds 10"
-NEWLEARN = {"attn": "--encoder attn", "ddqn": "--learner ddqn"}
+NEWLEARN = {"attn": "--encoder attn", "ddqn": "--learner ddqn",
+            # second DDQN smoke: teacher decisions kept for the whole run (25 % of each minibatch), margin 1.0,
+            # 2000 warm-start updates (the first kept them only in the 50k replay, where dense episodes evict them)
+            "ddqn2": "--learner ddqn"}
 for cell, data, mb, h in (("bal400", R, 256, 1), ("dense", D, 2048, 2)):
     for tag, flags in NEWLEARN.items():
         out = f"{data}/ctrl_smoke_{tag}"
