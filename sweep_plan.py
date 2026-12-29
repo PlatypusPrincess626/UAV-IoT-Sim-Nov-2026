@@ -303,3 +303,26 @@ for cell, data, mb, h, tag, flags, note in FOLLOW:
                         f"--workers {{workers}} --device {{device}} --seeds 3 --memories {{LREN}} {flags} "
                         f"--ctrl-out {out}")),
     ]
+
+
+# 12. Other learners, smoke tests first (LREN, 1 seed, 120 episodes, 10 evaluation worlds, memories reused)
+#   attn  attention encoder with PPO: chargers pool over the 8 nearest other UAVs (this UAV's own record of them),
+#         one transformer block over the chargers, the current charger attends to the rest (--encoder attn)
+#   ddqn  Double DQN on the published network (Q heads), replay, soft target, epsilon-greedy, teacher
+#         demonstrations in the replay (DQfD) (--learner ddqn)
+#   Smoke tests only say whether each trains and roughly where it lands against plain PPO's curve at 120 episodes;
+#   the full 3-seed runs are added once these look sane.
+SMOKE = "--seeds 1 --train-episodes 120 --val-every 60 --eval-worlds 10"
+NEWLEARN = {"attn": "--encoder attn", "ddqn": "--learner ddqn"}
+for cell, data, mb, h in (("bal400", R, 256, 1), ("dense", D, 2048, 2)):
+    for tag, flags in NEWLEARN.items():
+        out = f"{data}/ctrl_smoke_{tag}"
+        STEPS += [
+            dict(id=f"smoke.{cell}.{tag}.models", after=[f"{cell}.ctrl"], hours=0.0, note="reuse the fitted V and M",
+                 cmd=copy_models(out, f"{data}/controller")),
+            dict(id=f"smoke.{cell}.{tag}", after=[f"smoke.{cell}.{tag}.models"], hours=h,
+                 note=f"smoke test: {tag} ({flags}), 1 seed, 120 episodes",
+                 cmd=_split(f"python Ctrl_test.py all --out {data} {{CTRL}} {{FIXD}} --minibatch {mb} "
+                            f"--workers {{workers}} --device {{device}} --memories {{LREN}} {flags} {SMOKE} "
+                            f"--ctrl-out {out}")),
+        ]

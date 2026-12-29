@@ -149,7 +149,9 @@ METRICS = ["r_tgt", "r_chg", "peak_aoi", "avg_aoi", "data_mb", "deaths", "ugv_ou
 CTRL_KEYS = ("k_token", "k_map", "linear_map", "h_dim", "warm_start", "bc_episodes", "bc_epochs", "teacher_soc",
              "ugv_penalty", "credit", "gamma", "lam", "clip", "ppo_epochs", "minibatch", "lr", "ent", "vcoef",
              "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch",
-             "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info", "shield_info")
+             "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info", "shield_info", "encoder", "attn_peers", "learner",
+             "replay", "dqn_replay_ratio", "dqn_tau", "dqn_eps_start", "dqn_eps_end", "dqn_eps_frac", "dqn_margin",
+             "dqn_pretrain")
 MEM_KEYS = ("hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim", "attn_heads", "attn_layers", "attn_c",
             "penalty", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr", "dock_m", "map_max_train",
             "lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse", "lren_dream",
@@ -230,6 +232,28 @@ def parse(argv=None):
                         "every UAV holds every UGV's true charge each minute, as the oracle arms do. Isolates how much "
                         "of the oracle arms' lead comes from the low-level charging rules rather than the destination "
                         "policy (a diagnostic, not deployable)")
+    p.add_argument("--encoder", choices=("mean", "attn"), default="mean",
+                   help="controller encoder: mean = each charger encoded alone and averaged (published); attn = each "
+                        "charger first pools over the other UAVs (attention weights from this UAV's own record of them: "
+                        "forecast destination, distance, heard destination, age, battery), then one transformer block "
+                        "over the chargers, and the current charger attends to the rest for the context")
+    p.add_argument("--attn-peers", type=int, default=8,
+                   help="attention encoder: the other UAVs each charger attends to, the N last known nearest to this "
+                        "UAV (0 = all)")
+    p.add_argument("--learner", choices=("ppo", "ddqn"), default="ppo",
+                   help="ppo (published) or ddqn: the same network read as Q values (destination head Q(s, charger), "
+                        "charge head Q(s, destination, charge)), Double DQN with a replay and a soft target network, "
+                        "epsilon-greedy; the warm start becomes teacher demonstrations in the replay (DQfD)")
+    p.add_argument("--replay", type=int, default=50_000, help="ddqn: decisions kept in the replay")
+    p.add_argument("--dqn-replay-ratio", type=float, default=4.0,
+                   help="ddqn: each new decision is sampled about this many times (updates = ratio x new / minibatch)")
+    p.add_argument("--dqn-tau", type=float, default=0.01, help="ddqn: soft target update per gradient step")
+    p.add_argument("--dqn-eps-start", type=float, default=0.2)
+    p.add_argument("--dqn-eps-end", type=float, default=0.02)
+    p.add_argument("--dqn-eps-frac", type=float, default=0.5, help="ddqn: share of training over which epsilon decays")
+    p.add_argument("--dqn-margin", type=float, default=0.3,
+                   help="ddqn: DQfD margin on teacher decisions, in reward standard deviations (0 = off)")
+    p.add_argument("--dqn-pretrain", type=int, default=1000, help="ddqn: updates on the teacher replay before training")
     p.add_argument("--mem-seeds", type=int, default=0,
                    help="memory fits shared by the controller seeds: controller seed s uses memory seed s mod N. "
                         "0 = one memory fit per controller seed (default)")
@@ -245,6 +269,7 @@ def parse(argv=None):
     if a.quick:
         a.train_episodes, a.episodes_per_iter, a.eval_worlds, a.ppo_epochs = 4, 2, 2, 2
         a.val_worlds, a.val_every, a.bc_episodes, a.bc_epochs = 2, 2, 2, 2
+        a.dqn_pretrain = 4
         a.mem_epochs = a.lren_epochs = 2
         a.max_train, a.max_eval, a.map_max_train = 5000, 5000, 3000
         b.max_train, b.max_eval = 5000, 5000
@@ -461,20 +486,48 @@ def fit_dest(a, b, vis, dev):
     return {k: v.cpu() for k, v in net.state_dict().items()}, F.shape[2]
 
 
-def dest_occupancy(net, z_i, peer_i, i, ch_xy):
-    """Expected share of the other UAVs heading to each charger, as UAV i's world model forecasts it. A record
-    heard this minute is the truth: that UAV's destination is taken as known."""
+def dest_probs(net, z_i, peer_i, i, ch_xy):
+    """(J, K) forecast distribution of each other UAV's destination as UAV i's world model sees it, and i's record
+    of those UAVs (J, 5). A record heard this minute is the truth: that UAV's destination is taken as known."""
     U, K = len(peer_i), len(z_i)
     others = [j for j in range(U) if j != i]
     if not others:
-        return np.zeros(K, np.float32)
+        return np.zeros((0, K), np.float32), np.zeros((0, 5), np.float32)
     P = peer_i[others]
     Fe = torch.from_numpy(dest_features(np.broadcast_to(z_i, (len(others),) + z_i.shape), P, ch_xy))
     with torch.no_grad():
         p = torch.softmax(net(Fe, torch.ones(Fe.shape[:2], dtype=torch.bool)), 1).numpy()
     fresh = (P[:, 1] == 0) & (P[:, 0] >= 0)
     p[fresh] = np.eye(K, dtype=np.float32)[P[fresh, 0].astype(int)]
-    return (p.sum(0) / len(others)).astype(np.float32)
+    return p.astype(np.float32), P
+
+
+def dest_occupancy(net, z_i, peer_i, i, ch_xy):
+    """Expected share of the other UAVs heading to each charger, as UAV i's world model forecasts it."""
+    p, _ = dest_probs(net, z_i, peer_i, i, ch_xy)
+    if len(p) == 0:
+        return np.zeros(len(z_i), np.float32)
+    return (p.sum(0) / len(p)).astype(np.float32)
+
+
+REL_DIM = 5
+
+
+def relation_features(p, P, ch_xy, own_xy=None, peers=0):
+    """R (K, J, 5) for the attention encoder: for every charger c and other UAV j, from UAV i's own knowledge:
+    [forecast probability that j is heading to c, distance from j's last known position to c (/ dim), j heard heading
+    to c, minutes since i heard from j / T, j's battery then]. peers > 0 keeps only the J UAVs last known nearest to
+    UAV i (memory: dense farms have ~66 other UAVs and ~108 chargers per decision)."""
+    if peers and len(P) > peers and own_xy is not None:
+        keep = np.sort(np.argsort(np.hypot(P[:, 2] - own_xy[0], P[:, 3] - own_xy[1]))[:peers])
+        p, P = p[keep], P[keep]
+    K, J = ch_xy.shape[0], len(P)
+    if J == 0:
+        return np.zeros((K, 0, REL_DIM), np.float16)
+    d = np.hypot(P[None, :, 2] - ch_xy[:, None, 0], P[None, :, 3] - ch_xy[:, None, 1])
+    heard = (P[None, :, 0] == np.arange(K)[:, None]).astype(np.float32)
+    rep = lambda v: np.broadcast_to(v[None, :], (K, J))
+    return np.stack([p.T, d, heard, rep(P[:, 1]), rep(P[:, 4])], -1).astype(np.float16)
 
 
 def h_stats(m, D):
@@ -629,9 +682,19 @@ class Controller(nn.Module):
     """Shared per-charger encoder over the world model's output; destination = softmax over chargers;
     charge | destination; two values. No other input."""
 
-    def __init__(s, dc, nC, H=64, priv="none", dp=0):
+    def __init__(s, dc, nC, H=64, priv="none", dp=0, encoder="mean", learner="ppo", heads=4, peers=8):
         super().__init__()
-        s.priv, s.dp = priv, dp
+        s.priv, s.dp, s.encoder, s.learner, s.peers = priv, dp, encoder, learner, peers
+        if encoder == "attn":
+            # relational attention: each charger pools over the other UAVs (weights from i's own record of them),
+            # then one transformer block over the chargers, and the current charger queries the rest
+            s.rel = nn.Sequential(nn.Linear(REL_DIM, H), nn.Tanh(), nn.Linear(H, H), nn.Tanh())
+            s.rel_w = nn.Linear(H, 1)
+            s.rel_out = nn.Linear(H, H)
+            s.sa = nn.MultiheadAttention(H, heads, batch_first=True)
+            s.ln1, s.ln2 = nn.LayerNorm(H), nn.LayerNorm(H)
+            s.ff = nn.Sequential(nn.Linear(H, 2 * H), nn.GELU(), nn.Linear(2 * H, H))
+            s.pa = nn.MultiheadAttention(H, heads, batch_first=True)
         if priv == "actor":
             dc = dc + dp                                   # the policy reads the privileged columns as well
         if priv == "critic":                               # centralized critic: its own encoder over [F, P]
@@ -643,14 +706,33 @@ class Controller(nn.Module):
         s.chg = nn.Sequential(nn.Linear(3 * H, H), nn.Tanh(), nn.Linear(H, nC))
         s.val = nn.Sequential(nn.Linear(H, H), nn.Tanh(), nn.Linear(H, 2))
 
-    def forward(s, F, mask, here):
+    def forward(s, F, mask, here, R=None, Rm=None):
         """F (B, K, dc), mask (B, K) True = allowed destination, here (B,). Rows that are neither allowed nor
-        the current charger are padding."""
+        the current charger are padding. Attention encoder only: R (B, K, J, 5) relations to the other UAVs, Rm (B, J)
+        True = a real UAV (not padding)."""
         e = s.enc(F)
         ar = torch.arange(F.shape[1], device=F.device)[None]
-        valid = (mask | (ar == here[:, None])).float()
-        pool = (e * valid[..., None]).sum(1) / valid.sum(1, keepdim=True).clamp(min=1.0)
-        eh = e[torch.arange(len(F)), here]
+        vb = mask | (ar == here[:, None])
+        valid = vb.float()
+        if s.encoder == "attn":
+            if R is not None and R.shape[2] > 0:
+                r = s.rel(R.float())                                                    # (B, K, J, H)
+                w = s.rel_w(r).squeeze(-1)
+                if Rm is not None:
+                    w = w.masked_fill(~Rm[:, None, :], -1e9)
+                w = torch.softmax(w, -1)
+                if Rm is not None:
+                    w = w * Rm[:, None, :].float()
+                e = e + s.rel_out((w[..., None] * r).sum(2))
+            a, _ = s.sa(e, e, e, key_padding_mask=~vb)
+            e = s.ln1(e + a)
+            e = s.ln2(e + s.ff(e))
+            eh = e[torch.arange(len(F)), here]
+            pool, _ = s.pa(eh[:, None], e, e, key_padding_mask=~vb)
+            pool = pool[:, 0]
+        else:
+            pool = (e * valid[..., None]).sum(1) / valid.sum(1, keepdim=True).clamp(min=1.0)
+            eh = e[torch.arange(len(F)), here]
         q = s.ctx(torch.cat([eh, pool], -1))
         logit = s.dest(torch.cat([e, q[:, None].expand_as(e)], -1)).squeeze(-1)
         return logit.masked_fill(~mask, -1e9), q, e, eh
@@ -681,7 +763,10 @@ class CtrlAgent:
     def __init__(s, net, wm, charges, sample, dest=None, near="0"):
         s.net, s.wm, s.charges, s.sample, s.dest, s.near = net, wm, charges, sample, dest, near
         s.priv = getattr(net, "priv", "none") if net is not None else "none"
-        s.uav, s.commit, s.records, s.dec_time = None, {}, [], 0.0
+        s.encoder = getattr(net, "encoder", "mean") if net is not None else "mean"
+        s.learner = getattr(net, "learner", "ppo") if net is not None else "ppo"
+        s.peers = getattr(net, "peers", 8) if net is not None else 8
+        s.uav, s.commit, s.records, s.dec_time, s._R = None, {}, [], 0.0, None
 
     def start(s, chs, uavs, is_base, t_ref, know):
         s.chs, s.uavs, s.is_base, s.t_ref, s.know = chs, uavs, is_base, t_ref, know
@@ -695,8 +780,12 @@ class CtrlAgent:
         wm, t = s.wm, s.t_ref[0]
         z = wm.token_now(i, t, s.uavs[i])
         known = (s.know.ref[i] > -10_000.0) | s.is_base
-        occ = dest_occupancy(s.dest, z, s.know.peers(t)[i], i, s.xy / wm.dim)
+        p, Pj = dest_probs(s.dest, z, s.know.peers(t)[i], i, s.xy / wm.dim)
+        occ = (p.sum(0) / len(p)).astype(np.float32) if len(p) else np.zeros(s.K, np.float32)
         F = np.concatenate([z, wm.zm * known[:, None], wm.h[i], occ[:, None]], 1).astype(np.float32)
+        u = s.uavs[i]
+        s._R = relation_features(p, Pj, s.xy / wm.dim, (u.id_x / wm.dim, u.id_y / wm.dim), s.peers) \
+            if s.encoder == "attn" else None
         mask = s.allowed[here].copy()
         return F, mask
 
@@ -724,7 +813,16 @@ class CtrlAgent:
             Ft, Mt, Ht = torch.from_numpy(F)[None], torch.from_numpy(mask)[None], torch.tensor([here])
             Pt = torch.from_numpy(s._P)[None] if s._P is not None else None
             Fin = torch.cat([Ft, Pt], -1) if s.priv == "actor" else Ft
-            logit, q, e, eh = s.net(Fin, Mt, Ht)
+            Rt = torch.from_numpy(s._R.astype(np.float32))[None] if s._R is not None else None
+            Rmt = torch.ones((1, s._R.shape[1]), dtype=torch.bool) if s._R is not None else None
+            logit, q, e, eh = s.net(Fin, Mt, Ht, Rt, Rmt)
+            if s.learner == "ddqn":                    # epsilon-greedy on the Q values (sample = epsilon)
+                eps = float(s.sample) if type(s.sample) is float else 0.0
+                ok = np.flatnonzero(mask)
+                d = int(np.random.choice(ok)) if np.random.rand() < eps else int(logit[0].argmax())
+                cl = s.net.charge_logits(q, e, eh, torch.tensor([d]))[0]
+                c = int(np.random.randint(len(cl))) if np.random.rand() < eps else int(cl.argmax())
+                return d, c, 0.0, 0.0, np.zeros(2)
             pd_ = torch.distributions.Categorical(logits=logit[0])
             d = int(pd_.sample()) if s.sample else int(logit[0].argmax())
             cl = s.net.charge_logits(q, e, eh, torch.tensor([d]))[0]
@@ -760,7 +858,7 @@ class CtrlAgent:
         if P is None and getattr(s, "record_priv", False):
             P = s.privileged(i)
         s.records.append(dict(F=F, mask=mask, here=here, d=d, c=c, lpd=lpd, lpc=lpc, v=v, t=s.t_ref[0], uav=i,
-                              minutes=minutes, P=P))
+                              minutes=minutes, P=P, R=getattr(s, "_R", None)))
         return d
 
 
@@ -771,8 +869,9 @@ class TeacherAgent(CtrlAgent):
     heading to; charge when the leg there would leave less than
     --teacher-soc %, unless the UAV's own reading of this UGV is at or below 20 %."""
 
-    def __init__(s, wm, charges, teacher_soc, dest, near="0"):
+    def __init__(s, wm, charges, teacher_soc, dest, near="0", encoder="mean", peers=8):
         super().__init__(None, wm, charges, False, dest, near)
+        s.encoder, s.peers = encoder, peers
         s.teacher_soc = teacher_soc
 
     def act(s, state):
@@ -1080,10 +1179,11 @@ def base_arm(mem):
     return mem[len(ORACLE):] if mem and mem.startswith(ORACLE) else mem
 
 
-def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0", priv="none", teacher_info="local"):
+def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0", priv="none", teacher_info="local",
+                 encoder="mean", learner="ppo", peers=8):
     torch.set_num_threads(1)
     _W.update(b=b, charges=CHARGE_SETS.get(charging), oracle=bool(mem and mem.startswith(ORACLE)), near=near,
-              priv=priv, teacher_info=teacher_info)
+              priv=priv, teacher_info=teacher_info, encoder=encoder, learner=learner, peers=peers)
     mem = base_arm(mem)
     if mem is None:
         return
@@ -1095,7 +1195,7 @@ def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0", pr
     _W["dest"] = DestNet(dd["f"])
     _W["dest"].load_state_dict(dd["state"])
     _W["dest"].eval()
-    _W["net"] = Controller(dc, len(_W["charges"]), hidden, priv, PRIV_DIM)
+    _W["net"] = Controller(dc, len(_W["charges"]), hidden, priv, PRIV_DIM, encoder, learner, peers=peers)
     _W["net"].eval()
 
 
@@ -1110,7 +1210,8 @@ def _rollout(job):
             torch.manual_seed(world)
             out = run_world(world, _W["b"], agent, _W["wm"], _W["oracle"])
         elif kind == "teacher":                                # weights = --teacher-soc here
-            ta = TeacherAgent(_W["wm"], _W["charges"], weights, _W["dest"], _W["near"])
+            ta = TeacherAgent(_W["wm"], _W["charges"], weights, _W["dest"], _W["near"], _W.get("encoder", "mean"),
+                              _W.get("peers", 8))
             ta.record_priv = _W.get("priv", "none") != "none"
             ta.privileged_teacher = _W.get("priv", "none") == "actor" or _W.get("teacher_info") == "full"
             out = run_world(world, _W["b"], ta, _W["wm"], _W["oracle"])
@@ -1124,7 +1225,9 @@ def pool(a, mem, seed, charging, b):
     import multiprocessing as mp
     return ProcessPoolExecutor(a.workers, mp_context=mp.get_context("spawn"), initializer=_init_worker,
                                initargs=(a.ctrl_out, mem, mem_seed(a, seed), charging, b, a.ctrl_hidden, a.h_dim,
-                                         a.near_ch, getattr(a, "priv", "none"), getattr(a, "teacher_info", "local")))
+                                         a.near_ch, getattr(a, "priv", "none"), getattr(a, "teacher_info", "local"),
+                                         getattr(a, "encoder", "mean"), getattr(a, "learner", "ppo"),
+                                         getattr(a, "attn_peers", 8)))
 
 
 # ==============================================================================================
@@ -1175,10 +1278,34 @@ def batch_tensors(rows, dev):
         F[i, :k], Mk[i, :k] = r["F"], r["mask"]
         if r.get("P") is not None:
             Pp[i, :k] = r["P"]
-    st = lambda key, dt=np.float32: torch.tensor(np.array([r[key] for r in rows], dt), device=dev)
-    return dict(F=torch.tensor(F, device=dev), P=torch.tensor(Pp, device=dev), mask=torch.tensor(Mk, device=dev),
-                here=st("here", np.int64),
-                d=st("d", np.int64), c=st("c", np.int64), lpd=st("lpd"), lpc=st("lpc"), adv=st("adv"), ret=st("ret"))
+    st = lambda key, dt=np.float32: torch.tensor(np.array([r.get(key, 0.0) for r in rows], dt), device=dev)
+    out = dict(F=torch.tensor(F, device=dev), P=torch.tensor(Pp, device=dev), mask=torch.tensor(Mk, device=dev),
+               here=st("here", np.int64),
+               d=st("d", np.int64), c=st("c", np.int64), lpd=st("lpd"), lpc=st("lpc"))
+    if "adv" in rows[0]:
+        out.update(adv=st("adv"), ret=st("ret"))
+    out.update(relation_tensors(rows, Kmax, dev))
+    return out
+
+
+def relation_tensors(rows, Kmax, dev):
+    """R (n, Kmax, Jmax, 5) and Rm (n, Jmax) for the attention encoder; empty when the rows carry none."""
+    if rows[0].get("R") is None:
+        return dict(R=None, Rm=None)
+    J = max(r["R"].shape[1] for r in rows)
+    R = np.zeros((len(rows), Kmax, J, REL_DIM), np.float16)        # half precision: dense batches are large
+    Rm = np.zeros((len(rows), J), bool)
+    for i, r in enumerate(rows):
+        k, j = r["R"].shape[:2]
+        R[i, :k, :j], Rm[i, :j] = r["R"], True
+    return dict(R=torch.tensor(R, device=dev), Rm=torch.tensor(Rm, device=dev))
+
+
+def fwd(net, B, idx):
+    """The controller's forward pass on rows idx of a batch."""
+    R = B["R"][idx] if B.get("R") is not None else None
+    Rm = B["Rm"][idx] if B.get("Rm") is not None else None
+    return net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx], R, Rm)
 
 
 def actor_in(net, B, idx):
@@ -1199,7 +1326,7 @@ def ppo_update(net, opt, rows, a, dev):
     stats = []
     for _ in range(a.ppo_epochs):
         for idx in torch.randperm(n, device=dev).split(a.minibatch):
-            logit, q, e, eh = net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx])
+            logit, q, e, eh = fwd(net, B, idx)
             pd_ = torch.distributions.Categorical(logits=logit)
             cl = net.charge_logits(q, e, eh, B["d"][idx])
             pc = torch.distributions.Categorical(logits=cl)
@@ -1229,7 +1356,7 @@ def warm_start(net, a, ex, seed, dev, tag):
     net.train()
     for _ in range(a.bc_epochs):
         for idx in torch.randperm(len(rows), device=dev).split(a.minibatch):
-            logit, q, e, eh = net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx])
+            logit, q, e, eh = fwd(net, B, idx)
             cl = net.charge_logits(q, e, eh, B["d"][idx])
             loss = ce(logit, B["d"][idx]) + ce(cl, B["c"][idx]) + a.vcoef * ((critic_out(net, B, idx, q) -
                                                                               B["ret"][idx]) ** 2).mean()
@@ -1240,7 +1367,7 @@ def warm_start(net, a, ex, seed, dev, tag):
     net.eval()
     with torch.no_grad():
         allx = torch.arange(len(rows), device=dev)
-        logit, q, e, eh = net(actor_in(net, B, allx), B["mask"], B["here"])
+        logit, q, e, eh = fwd(net, B, allx)
         acc_d = (logit.argmax(1) == B["d"]).float().mean().item()
         acc_c = (net.charge_logits(q, e, eh, B["d"]).argmax(1) == B["c"]).float().mean().item()
     m = pd.DataFrame([ep["metrics"] for ep in eps]).mean(numeric_only=True)
@@ -1254,6 +1381,8 @@ def warm_start(net, a, ex, seed, dev, tag):
 
 
 def train_one(a, b, mem, charging, seed):
+    if getattr(a, "learner", "ppo") == "ddqn":
+        return train_one_ddqn(a, b, mem, charging, seed)
     cdir = os.path.join(a.ctrl_out, "ctrl")
     os.makedirs(cdir, exist_ok=True)
     tag = arm_tag(mem, charging, seed)
@@ -1265,7 +1394,7 @@ def train_one(a, b, mem, charging, seed):
     vis = pickle.load(open(os.path.join(a.ctrl_out, "models", "vision.pkl"), "rb"))
     hd = h_width(a, mem, seed)
     net = Controller(vis["k_token"] + vis["k_map"] + hd + 1, len(CHARGE_SETS[charging]), a.ctrl_hidden,
-                     a.priv, PRIV_DIM).to(dev)
+                     a.priv, PRIV_DIM, a.encoder, a.learner, peers=a.attn_peers).to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     done = 0
     if os.path.exists(ckpt):
@@ -1321,7 +1450,217 @@ def train_one(a, b, mem, charging, seed):
             torch.save(dict(net=net.state_dict(), opt=opt.state_dict(), episodes=done, best=best), ckpt)
     keep = best["net"] if best["net"] is not None else weights()
     torch.save(dict(net={k: torch.as_tensor(v) for k, v in keep.items()}, mem=mem, charging=charging, seed=seed,
-                    hidden=a.ctrl_hidden, priv=a.priv, best_episodes=best["episodes"], val_r_tgt=best["score"]), final)
+                    hidden=a.ctrl_hidden, priv=a.priv, encoder=a.encoder, learner=a.learner,
+                    best_episodes=best["episodes"], val_r_tgt=best["score"]), final)
+    print(f"train {tag}: kept the policy from episode {best['episodes']} (validation r_tgt {best['score']:.3f})",
+          flush=True)
+    os.remove(ckpt)
+
+
+# ==============================================================================================
+# Double DQN (--learner ddqn)
+# ==============================================================================================
+def transitions(ep, a, demo=False):
+    """One row per decision with its semi-MDP reward for each head (the same returns PPO uses: discounted sums
+    between this UAV's decisions, times 1 - gamma), the discount to its next decision (0 at the end) and the offset
+    of that next decision in the returned list (None at the end)."""
+    recs, out = ep["records"], []
+    g = a.gamma
+    T = len(ep["r_tgt"])
+    disc = g ** np.arange(T + 1)
+    for u in sorted({r["uav"] for r in recs}):
+        rs = sorted([r for r in recs if r["uav"] == u], key=lambda r: r["t"])
+        end_u = min(int(ep["died_at"][u]) + 1, T)
+        base = len(out)
+        for k, r in enumerate(rs):
+            t0 = r["t"]
+            last = k + 1 >= len(rs)
+            t1 = end_u if last else rs[k + 1]["t"]
+            w = disc[:max(t1 - t0, 0)]
+            if a.credit == "difference":
+                rt, rc = ep["d_tgt"][u, t0:t1], ep["d_chg"][u, t0:t1]
+            else:
+                rt, rc = ep["r_tgt"][t0:t1], ep["r_chg_tr"][u, t0:t1]
+            rc = rc - a.ugv_penalty * ep["drain"][u, t0:t1]
+            out.append(dict(r, rew=(1 - g) * np.array([(w * rt).sum(), (w * rc).sum()], np.float32),
+                            disc=0.0 if last else float(g ** (t1 - t0)), nxt=None if last else base + k + 1,
+                            demo=demo))
+    return out
+
+
+class Replay:
+    """Decisions of whole episodes, oldest episodes dropped first, so a decision's successor (always later in the
+    same episode) is present whenever the decision is."""
+
+    def __init__(s, cap):
+        s.cap, s.rows, s.next_id, s.first = cap, {}, 0, 0
+
+    def add(s, rows):
+        ids = list(range(s.next_id, s.next_id + len(rows)))
+        for i, r in zip(ids, rows):
+            r = dict(r)
+            if r["nxt"] is not None:
+                r["nxt"] = ids[r["nxt"]]
+            s.rows[i] = r
+        s.next_id += len(rows)
+        while len(s.rows) > s.cap:
+            s.rows.pop(s.first, None)
+            s.first += 1
+
+    def sample(s, n, rng):
+        keys = rng.integers(s.first, s.next_id, size=n)
+        rows = [s.rows[k] for k in keys]
+        nxt = [s.rows[r["nxt"]] if r["nxt"] is not None else r for r in rows]
+        return rows, nxt
+
+    def __len__(s):
+        return len(s.rows)
+
+
+def dqn_loss(net, tgt, rows, nxt, a, dev, scale):
+    """Double DQN on both heads (Huber), plus the DQfD large-margin term on teacher decisions."""
+    B, NB = batch_tensors(rows, dev), batch_tensors(nxt, dev)
+    allx = torch.arange(len(rows), device=dev)
+    logit, q, e, eh = fwd(net, B, allx)
+    qd = logit.gather(1, B["d"][:, None])[:, 0]
+    cl = net.charge_logits(q, e, eh, B["d"])
+    qc = cl.gather(1, B["c"][:, None])[:, 0]
+    rew = torch.tensor(np.array([r["rew"] for r in rows]), device=dev) / scale
+    disc = torch.tensor([r["disc"] for r in rows], dtype=torch.float32, device=dev)
+    with torch.no_grad():
+        lo, qo, eo, eho = fwd(net, NB, allx)
+        dn = lo.argmax(1)
+        cn = net.charge_logits(qo, eo, eho, dn).argmax(1)
+        lt, qt, et, eht = fwd(tgt, NB, allx)
+        yd = rew[:, 0] + disc * lt.gather(1, dn[:, None])[:, 0]
+        yc = rew[:, 1] + disc * tgt.charge_logits(qt, et, eht, dn).gather(1, cn[:, None])[:, 0]
+    loss = nn.functional.smooth_l1_loss(qd, yd) + nn.functional.smooth_l1_loss(qc, yc)
+    demo = torch.tensor([bool(r.get("demo")) for r in rows], device=dev)
+    if a.dqn_margin > 0 and demo.any():
+        md = a.dqn_margin * (torch.arange(logit.shape[1], device=dev)[None] != B["d"][:, None]).float()
+        mc = a.dqn_margin * (torch.arange(cl.shape[1], device=dev)[None] != B["c"][:, None]).float()
+        jd = ((logit + md).max(1).values - qd)[demo].mean()
+        jc = ((cl + mc).max(1).values - qc)[demo].mean()
+        loss = loss + jd + jc
+    return loss
+
+
+def train_one_ddqn(a, b, mem, charging, seed):
+    """The same controller network read as Q values: the destination head scores Q(s, charger), the charge head
+    Q(s, destination, charge), each trained on its own reward stream (as PPO's two value heads are). Double DQN
+    with a soft target network and a replay of recent episodes; epsilon-greedy exploration; the warm start
+    (if any) fills the replay with teacher episodes kept as demonstrations (DQfD margin loss)."""
+    import copy
+    cdir = os.path.join(a.ctrl_out, "ctrl")
+    os.makedirs(cdir, exist_ok=True)
+    tag = arm_tag(mem, charging, seed)
+    final, ckpt = os.path.join(cdir, tag + ".pt"), os.path.join(cdir, "ckpt_" + tag + ".pt")
+    if os.path.exists(final):
+        return
+    dev = torch.device(b.device)
+    torch.manual_seed(seed)
+    rng = np.random.default_rng(seed)
+    vis = pickle.load(open(os.path.join(a.ctrl_out, "models", "vision.pkl"), "rb"))
+    hd = h_width(a, mem, seed)
+    net = Controller(vis["k_token"] + vis["k_map"] + hd + 1, len(CHARGE_SETS[charging]), a.ctrl_hidden,
+                     a.priv, PRIV_DIM, a.encoder, "ddqn", peers=a.attn_peers).to(dev)
+    tgt = copy.deepcopy(net)
+    opt = torch.optim.Adam(net.parameters(), lr=a.lr)
+    buf = Replay(a.replay)
+    done, scale = 0, None
+    best = dict(score=-np.inf, net=None, episodes=-1)
+    if os.path.exists(ckpt):
+        c = torch.load(ckpt, map_location=dev, weights_only=False)
+        net.load_state_dict(c["net"])
+        tgt.load_state_dict(c["tgt"])
+        opt.load_state_dict(c["opt"])
+        done, scale, best = c["episodes"], c["scale"], c["best"]
+        print(f"train {tag}: resuming after {done} episodes (the replay starts empty again)", flush=True)
+    log = os.path.join(a.ctrl_out, "ctrl_train.csv")
+    vworlds = [VAL_WORLD_BASE + i for i in range(a.val_worlds)]
+    weights = lambda: {k: v.detach().cpu().numpy() for k, v in net.state_dict().items()}
+
+    def validate(ex):
+        outs = list(ex.map(_rollout, [(wd, weights(), False, "ctrl") for wd in vworlds]))
+        return float(np.mean([o["metrics"]["r_tgt"] for o in outs]))
+
+    def soft_update():
+        with torch.no_grad():
+            for pt, po in zip(tgt.parameters(), net.parameters()):
+                pt.mul_(1 - a.dqn_tau).add_(a.dqn_tau * po)
+
+    def updates(n):
+        net.train()
+        ls = []
+        for _ in range(n):
+            rows, nxt = buf.sample(a.minibatch, rng)
+            loss = dqn_loss(net, tgt, rows, nxt, a, dev, scale)
+            opt.zero_grad()
+            loss.backward()
+            nn.utils.clip_grad_norm_(net.parameters(), 1.0)
+            opt.step()
+            soft_update()
+            ls.append(loss.item())
+        net.eval()
+        return float(np.mean(ls)) if ls else np.nan
+
+    with pool(a, mem, seed, charging, b) as ex:
+        if a.warm_start == "greedy" and not os.path.exists(ckpt):
+            worlds = [train_base(seed) + 90_000 + i for i in range(a.bc_episodes)]
+            eps = list(ex.map(_rollout, [(w, a.teacher_soc, False, "teacher") for w in worlds]))
+            for ep in eps:
+                buf.add(transitions(ep, a, demo=True))
+            rew = np.array([r["rew"] for r in buf.rows.values()])
+            scale = torch.tensor(np.maximum(rew.std(0), 1e-6), dtype=torch.float32, device=dev)
+            vl = updates(a.dqn_pretrain)
+            tgt.load_state_dict(net.state_dict())
+            score = validate(ex)
+            best = dict(score=score, net=weights(), episodes=0)
+            L.append(log, dict(arm=mem, charging=charging, seed=seed, episodes=0, val_r_tgt=score, best=True,
+                               value_loss=vl))
+            m = pd.DataFrame([ep["metrics"] for ep in eps]).mean(numeric_only=True)
+            print(f"train {tag}: DQN warm start on {len(eps)} teacher episodes ({len(buf)} decisions, "
+                  f"{a.dqn_pretrain} updates, teacher r_tgt {m['r_tgt']:.3f}): validation r_tgt {score:.3f}", flush=True)
+            torch.save(dict(net=net.state_dict(), tgt=tgt.state_dict(), opt=opt.state_dict(), episodes=0,
+                            scale=scale, best=best), ckpt)
+        while done < a.train_episodes:
+            t0 = time.time()
+            n = min(a.episodes_per_iter, a.train_episodes - done)
+            frac = min(done / max(a.dqn_eps_frac * a.train_episodes, 1), 1.0)
+            eps_ = float(a.dqn_eps_start + frac * (a.dqn_eps_end - a.dqn_eps_start))
+            worlds = [train_base(seed) + done + i for i in range(n)]
+            eps = list(ex.map(_rollout, [(wd, weights(), eps_, "ctrl") for wd in worlds]))
+            new = 0
+            for ep in eps:
+                rows = transitions(ep, a)
+                buf.add(rows)
+                new += len(rows)
+            if scale is None:
+                rew = np.array([r["rew"] for r in buf.rows.values()])
+                scale = torch.tensor(np.maximum(rew.std(0), 1e-6), dtype=torch.float32, device=dev)
+            vl = updates(int(math.ceil(a.dqn_replay_ratio * new / a.minibatch))) if len(buf) else np.nan
+            prev, done = done, done + n
+            m = pd.DataFrame([ep["metrics"] for ep in eps]).mean(numeric_only=True)
+            row = dict(arm=mem, charging=charging, seed=seed, episodes=done, decisions=new, value_loss=vl,
+                       epsilon=eps_, seconds=time.time() - t0,
+                       **{k: m[k] for k in ("r_tgt", "r_chg", "peak_aoi", "deaths", "diversions", "charge_min")})
+            note = ""
+            if done // a.val_every > prev // a.val_every or done >= a.train_episodes:
+                score = validate(ex)
+                row.update(val_r_tgt=score, best=score > best["score"])
+                if score > best["score"]:
+                    best = dict(score=score, net=weights(), episodes=done)
+                note = f"  validation {score:.3f} (best {best['score']:.3f} at {best['episodes']})"
+            L.append(log, row)
+            print(f"train {tag}: {done}/{a.train_episodes} episodes  r_tgt {m['r_tgt']:.3f}  r_chg {m['r_chg']:.3f}  "
+                  f"peak AoI {m['peak_aoi']:.0f}  epsilon {eps_:.2f}  TD loss {vl:.4f}  replay {len(buf)}  "
+                  f"({time.time() - t0:.0f}s){note}", flush=True)
+            torch.save(dict(net=net.state_dict(), tgt=tgt.state_dict(), opt=opt.state_dict(), episodes=done,
+                            scale=scale, best=best), ckpt)
+    keep = best["net"] if best["net"] is not None else weights()
+    torch.save(dict(net={k: torch.as_tensor(v) for k, v in keep.items()}, mem=mem, charging=charging, seed=seed,
+                    hidden=a.ctrl_hidden, priv=a.priv, encoder=a.encoder, learner="ddqn",
+                    best_episodes=best["episodes"], val_r_tgt=best["score"]), final)
     print(f"train {tag}: kept the policy from episode {best['episodes']} (validation r_tgt {best['score']:.3f})",
           flush=True)
     os.remove(ckpt)
@@ -1371,7 +1710,8 @@ def write_manifest(a, b):
                                    for k in ("woodlot_frac", "tree_cover", "hedgerow_m")) else "trees"
     m.update(data=os.path.abspath(a.out), ctrl_out=os.path.abspath(a.ctrl_out), code=code_hash(),
              chg_energy=a.chg_energy, oracle_intent=a.oracle_intent, mem_seeds=a.mem_seeds, near_ch=a.near_ch,
-             priv=a.priv, teacher_info=a.teacher_info, shield_info=a.shield_info,
+             priv=a.priv, teacher_info=a.teacher_info, shield_info=a.shield_info, encoder=a.encoder,
+             learner=a.learner,
              latent_bits=getattr(a, "latent_bits", 8), train_episodes=a.train_episodes, minibatch=a.minibatch)
     p = os.path.join(a.ctrl_out, "manifest.json")
     old = json.load(open(p)) if os.path.exists(p) else {}
