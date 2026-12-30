@@ -620,6 +620,16 @@ LEGACY = {"dqn_demo_frac": 0.0, "dqn_demo_cap": 0, "attn_peers": 8, "encoder": "
           "satellite_docks": 0, "scale": "none", "ch_scale": "area", "near_ch": "0", "max_seqs": 40_000}   # what a folder made before these settings existed used
 
 
+def inert(k, old, new):
+    """Settings that cannot change a run's results: the DQN options when neither the old nor the new run uses DDQN,
+    and the attention teammate count when neither uses the attention encoder."""
+    if (k == "replay" or k.startswith("dqn_")) and "ddqn" not in (old.get("learner", "ppo"), new.get("learner", "ppo")):
+        return True
+    if k == "attn_peers" and "attn" not in (old.get("encoder", "mean"), new.get("encoder", "mean")):
+        return True
+    return False
+
+
 def check_config(path, a, keys, what):
     """Refuse to mix outputs made under different settings (they would be silently reused)."""
     import json
@@ -627,7 +637,7 @@ def check_config(path, a, keys, what):
     if os.path.exists(path):
         old = json.load(open(path))
         old = {**{k: v for k, v in LEGACY.items() if k not in old}, **old}   # settings added after a folder was made
-        diff = {k: (old.get(k), cfg[k]) for k in cfg if old.get(k) != cfg[k]}
+        diff = {k: (old.get(k), cfg[k]) for k in cfg if old.get(k) != cfg[k] and not inert(k, old, cfg)}
         if diff:
             raise SystemExit(f"{what} in {os.path.dirname(path) or '.'} were made with different settings "
                              f"(old, new): {diff}. Use a new --out, or delete them to start over.")

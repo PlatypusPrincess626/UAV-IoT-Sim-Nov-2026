@@ -329,3 +329,52 @@ for cell, data, mb, h in (("bal400", R, 256, 1), ("dense", D, 2048, 2)):
                             f"--workers {{workers}} --device {{device}} --memories {{LREN}} {flags} {SMOKE} "
                             f"--ctrl-out {out}")),
         ]
+
+
+# 13. Attention encoder, full test (LREN, 3 seeds, 600 episodes, memories reused)
+#   attn          the attention encoder (8 nearest teammates), as plain PPO's arms, on both farms; the dense run
+#                 waits for its smoke test to pass
+#   Only where it beats plain LREN PPO in that cell (paired runs on the same evaluation worlds; gain at least
+#   max(0.002, its own 95 % CI)), two ablations say where the gain comes from:
+#   attn_noteam   attention over the chargers only (--attn-peers -1): is it the teammates or the charger attention?
+#   attn_p16      16 nearest teammates instead of 8 (dense farm only, 66 teammates there): does it want more?
+def attn_gain(cell_dir, cell_name):
+    def check(root):
+        import os
+        import pandas as pd
+        a_p = os.path.join(root, cell_dir, "ctrl_attn", "ctrl_summary.csv")
+        b_p = os.path.join(root, cell_dir, "controller", "ctrl_summary.csv")
+        if not (os.path.exists(a_p) and os.path.exists(b_p)):
+            return False, f"{cell_name}.attn not finished"
+        arm = "lren@0.97g30"
+        a, b = pd.read_csv(a_p), pd.read_csv(b_p)
+        a, b = a[a.arm == arm], b[b.arm == arm]
+        if a.empty or b.empty:
+            return False, "no LREN row to compare"
+        gain = float(a.r_tgt.iloc[0] - b.r_tgt.iloc[0])
+        need = max(0.002, float(a.r_tgt_ci95.iloc[0]))
+        ok = gain >= need
+        return ok, (f"attention encoder vs plain PPO r_tgt {gain:+.4f} (needs +{need:.4f}); "
+                    + ("ablations run" if ok else "no clear gain, ablations skipped"))
+    return check
+
+
+ATTN = [("bal400", R, "ab_400_bal", 256, 6, "bal400.ctrl"), ("dense", D, "ab_400_dense", 2048, 12, "smoke.dense.attn")]
+for cell, data, cdir, mb, h, gate in ATTN:
+    runs = [("attn", "--encoder attn", None, "attention encoder (8 nearest teammates)")]
+    runs.append(("attn_noteam", "--encoder attn --attn-peers -1", attn_gain(cdir, cell),
+                 "ablation: attention over the chargers only, no teammates"))
+    if cell == "dense":
+        runs.append(("attn_p16", "--encoder attn --attn-peers 16", attn_gain(cdir, cell),
+                     "ablation: 16 nearest teammates"))
+    for tag, flags, when, note in runs:
+        out = f"{data}/ctrl_{tag}"
+        after = [gate] if tag == "attn" else [f"{cell}.attn"]
+        step = dict(id=f"{cell}.{tag}", after=[f"{cell}.{tag}.models"], hours=h, note=note,
+                    cmd=_split(f"python Ctrl_test.py all --out {data} {{CTRL}} {{FIXD}} --minibatch {mb} "
+                               f"--workers {{workers}} --device {{device}} --seeds 3 --memories {{LREN}} {flags} "
+                               f"--ctrl-out {out}"))
+        if when is not None:
+            step["when"] = when
+        STEPS += [dict(id=f"{cell}.{tag}.models", after=after, hours=0.0, note="reuse the fitted V and M",
+                       cmd=copy_models(out, f"{data}/controller")), step]

@@ -239,7 +239,7 @@ def parse(argv=None):
                         "over the chargers, and the current charger attends to the rest for the context")
     p.add_argument("--attn-peers", type=int, default=8,
                    help="attention encoder: the other UAVs each charger attends to, the N last known nearest to this "
-                        "UAV (0 = all)")
+                        "UAV (0 = all; -1 = none: attention over the chargers only, the teammate ablation)")
     p.add_argument("--learner", choices=("ppo", "ddqn"), default="ppo",
                    help="ppo (published) or ddqn: the same network read as Q values (destination head Q(s, charger), "
                         "charge head Q(s, destination, charge)), Double DQN with a replay and a soft target network, "
@@ -789,7 +789,7 @@ class CtrlAgent:
         F = np.concatenate([z, wm.zm * known[:, None], wm.h[i], occ[:, None]], 1).astype(np.float32)
         u = s.uavs[i]
         s._R = relation_features(p, Pj, s.xy / wm.dim, (u.id_x / wm.dim, u.id_y / wm.dim), s.peers) \
-            if s.encoder == "attn" else None
+            if s.encoder == "attn" and s.peers >= 0 else None
         mask = s.allowed[here].copy()
         return F, mask
 
