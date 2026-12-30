@@ -1,0 +1,54 @@
+
+===== 2026-12-29 09:38:38  python Ctrl_test.py all --out /home/exx/Documents/UAV-IoT-Sim-Nov-2026/ablation/ab_400_dense --k-token 16 --near-ch auto --train-episodes 600 --chg-energy need --oracle-intent expire --lren-mse 10 --lren-select dream --lren-init slow --lren-dream 12 --lren-ema 6 12 36 --minibatch 2048 --workers 16 --device cuda --memories lren@0.97g30 --encoder attn --seeds 1 --train-episodes 120 --val-every 60 --eval-worlds 10 --ctrl-out /home/exx/Documents/UAV-IoT-Sim-Nov-2026/ablation/ab_400_dense/ctrl_smoke_attn
+fit: V and every M already fitted
+manifest: 400 km^2, 67 UAVs, docks 0, shade none, charge reward need, code dd84c7b9db
+/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+  warn_once(FP_FUSION_DEFAULT_WARNING)
+Traceback (most recent call last):
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1828, in <module>
+    main()
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1819, in main
+    cmd_train(a, b)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1733, in cmd_train
+    train_one(a, b, mem, charging, seed)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1419, in train_one
+    warm_start(net, a, ex, seed, dev, tag)
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1370, in warm_start
+    logit, q, e, eh = fwd(net, B, allx)
+                      ^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 1308, in fwd
+    return net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx], R, Rm)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1787, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1798, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/Ctrl_test.py", line 719, in forward
+    r = s.rel(R.float())                                                    # (B, K, J, H)
+        ^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1787, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1798, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/container.py", line 259, in forward
+    input = module(input)
+            ^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1787, in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1798, in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/exx/Documents/UAV-IoT-Sim-Nov-2026/.venv/lib/python3.12/site-packages/torch/nn/modules/activation.py", line 433, in forward
+    return torch.tanh(input)
+           ^^^^^^^^^^^^^^^^^
+torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 56.80 GiB. GPU 0 has a total capacity of 94.97 GiB of which 3.39 GiB is free. Including non-PyTorch memory, this process has 91.56 GiB memory in use. Of the allocated memory 88.02 GiB is allocated by PyTorch, and 2.75 GiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+
+===== 2026-12-29 20:36:56  python Ctrl_test.py all --out /home/exx/Documents/UAV-IoT-Sim-Nov-2026/ablation/ab_400_dense --k-token 16 --near-ch auto --train-episodes 600 --chg-energy need --oracle-intent expire --lren-mse 10 --lren-select dream --lren-init slow --lren-dream 12 --lren-ema 6 12 36 --minibatch 2048 --workers 16 --device cuda --memories lren@0.97g30 --encoder attn --seeds 1 --train-episodes 120 --val-every 60 --eval-worlds 10 --ctrl-out /home/exx/Documents/UAV-IoT-Sim-Nov-2026/ablation/ab_400_dense/ctrl_smoke_attn
+fit: V and every M already fitted
+manifest: 400 km^2, 67 UAVs, docks 0, shade none, charge reward need, code 58a117acc2
+controller results in /home/exx/Documents/UAV-IoT-Sim-Nov-2026/ablation/ab_400_dense/ctrl_smoke_attn were made with different settings (old, new): {'dqn_margin': (0.3, 1.0), 'dqn_pretrain': (1000, 2000), 'dqn_demo_frac': (0.0, 0.25), 'dqn_demo_cap': (0, 60000)}. Use a new --out, or delete them to start over.
