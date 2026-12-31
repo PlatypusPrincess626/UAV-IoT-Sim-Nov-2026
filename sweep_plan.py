@@ -378,3 +378,41 @@ for cell, data, cdir, mb, h, gate in ATTN:
             step["when"] = when
         STEPS += [dict(id=f"{cell}.{tag}.models", after=after, hours=0.0, note="reuse the fitted V and M",
                        cmd=copy_models(out, f"{data}/controller")), step]
+
+
+# ==============================================================================================
+# 14. Non-world-model comparisons (state-of-the-art alternatives), 400 km^2 balanced and dense fleets
+#   whittle   Whittle-index scheduler (Kadota et al., IEEE/ACM ToN 2018), privileged and on local knowledge:
+#             a non-learning AoI scheduler; evaluated only (30 worlds), beside greedy, in its own folder
+#   rppo      end-to-end recurrent PPO (Ni et al., ICML 2022; rMAPPO): no world model at all, raw token
+#             features + heard claims, a GRU over each UAV's decisions; 3 seeds
+#   qmix      QMIX value decomposition (Rashid et al., ICML 2018 / JMLR 2020) on the same world model as the
+#             published controller, team routing reward; 3 seeds
+# Each is a single comparison arm, not an ablation family: no follow-up steps depend on them.
+# ==============================================================================================
+NONWM = [("bal400", R, 256, "bal400.ctrl", (0.3, 6, 7)), ("dense", D, 2048, "dense.ctrl", (1, 12, 14))]
+for cell, data, mb, gate, (h_wh, h_rppo, h_qmix) in NONWM:
+    base = (f"--out {data} {{CTRL}} {{FIXD}} --minibatch {mb} --workers {{workers}} --device {{device}}")
+    wh = f"{data}/ctrl_whittle"
+    STEPS += [
+        dict(id=f"{cell}.whittle.dir", after=[gate], hours=0.0, note="folder for the scheduler baselines",
+             cmd=copy_models(wh, f"{data}/controller")),
+        dict(id=f"{cell}.whittle", after=[f"{cell}.whittle.dir"], hours=h_wh,
+             note="Whittle-index scheduler (privileged and local) beside greedy, 30 test worlds",
+             cmd=_split(f"python Ctrl_test.py eval {base} --seeds 0 --memories none "
+                        f"--baselines greedy greedy_heard whittle whittle_heard --ctrl-out {wh}")),
+        dict(id=f"{cell}.whittle.report", after=[f"{cell}.whittle"], hours=0.0, note="summary of the scheduler run",
+             cmd=_split(f"python Ctrl_test.py report {base} --seeds 0 --memories none --ctrl-out {wh}")),
+    ]
+    for tag, flags, h, note in (
+            ("rppo", "--memories raw --encoder gru", h_rppo,
+             "end-to-end recurrent PPO, no world model (raw features + GRU over decisions), 3 seeds"),
+            ("qmix", "--memories {LREN} --learner qmix", h_qmix,
+             "QMIX value decomposition on the certified world model, 3 seeds")):
+        out = f"{data}/ctrl_{tag}"
+        STEPS += [
+            dict(id=f"{cell}.{tag}.models", after=[gate], hours=0.0, note="reuse the fitted V and M",
+                 cmd=copy_models(out, f"{data}/controller")),
+            dict(id=f"{cell}.{tag}", after=[f"{cell}.{tag}.models"], hours=h, note=note,
+                 cmd=_split(f"python Ctrl_test.py all {base} --seeds 3 {flags} --ctrl-out {out}")),
+        ]

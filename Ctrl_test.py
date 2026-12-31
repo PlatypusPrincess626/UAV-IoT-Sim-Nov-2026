@@ -133,7 +133,9 @@ M = L.M
 V = M.V
 
 CHARGE_SETS = {"duration": [0, 5, 10, 15, 20], "binary": [0, 20]}
-BASELINES = ("greedy", "greedy_heard", "random", "rotation")
+BASELINES = ("greedy", "greedy_heard", "random", "rotation", "whittle", "whittle_heard")
+WHITTLE_SLOT = 5.0           # whittle baselines: minutes per scheduling slot (the world model's token step)
+WHITTLE_P_LOW = 0.25         # whittle baselines: chance a visit to a UGV at or below its reserve delivers (my pick)
 ORACLE = "oracle+"                                         # arm prefix: the privileged upper-bound controller
 DEFAULT_MEMORIES = ["none", "lstm", "lstm_diss@0.97", "ren@0.97", "attn", "lren@0.97g30", "lren@0.97g100"]
 TRAIN_WORLD_BASE, VAL_WORLD_BASE, EVAL_WORLD_BASE = 200_000, 800_000, 900_000   # data: seed_base (1000) + episode
@@ -151,7 +153,7 @@ CTRL_KEYS = ("k_token", "k_map", "linear_map", "h_dim", "warm_start", "bc_episod
              "ctrl_hidden", "train_episodes", "episodes_per_iter", "val_worlds", "val_every", "near_ch",
              "chg_energy", "oracle_intent", "mem_seeds", "priv", "teacher_info", "shield_info", "encoder", "attn_peers", "learner",
              "replay", "dqn_replay_ratio", "dqn_tau", "dqn_eps_start", "dqn_eps_end", "dqn_eps_frac", "dqn_margin",
-             "dqn_pretrain", "dqn_demo_frac", "dqn_demo_cap")
+             "dqn_pretrain", "dqn_demo_frac", "dqn_demo_cap", "qmix_embed", "qmix_refresh")
 MEM_KEYS = ("hidden", "ren_state", "ren_neurons", "attn_window", "attn_dim", "attn_heads", "attn_layers", "attn_c",
             "penalty", "mixtures", "mem_epochs", "mem_patience", "mem_batch", "mem_lr", "dock_m", "map_max_train",
             "lren_state", "lren_neurons", "lren_head", "lren_epochs", "lren_patience", "lren_mse", "lren_dream",
@@ -165,7 +167,10 @@ def parse(argv=None):
     ap.add_argument("command", choices=("fit", "train", "eval", "report", "all"))
     ap.add_argument("--ctrl-out", default=None, help="results folder (default <out>/controller)")
     ap.add_argument("--memories", nargs="+", default=DEFAULT_MEMORIES,
-                    help="memory arms: none, lstm, lstm_diss@r, ren@r, attn, lren@<r>g<gamma>")
+                    help="memory arms: none, lstm, lstm_diss@r, ren@r, attn, lren@<r>g<gamma>; raw = no world model: "
+                         "the controller reads each charger's standardised raw token features (before PCA) and "
+                         "nothing else (no map, no memory, no destination forecast); use with --encoder gru for the "
+                         "end-to-end recurrent baseline")
     ap.add_argument("--charging", nargs="+", default=["binary"], choices=list(CHARGE_SETS))
     ap.add_argument("--baselines", nargs="*", default=list(BASELINES), choices=BASELINES)
     ap.add_argument("--force", action="store_true",
@@ -232,19 +237,28 @@ def parse(argv=None):
                         "every UAV holds every UGV's true charge each minute, as the oracle arms do. Isolates how much "
                         "of the oracle arms' lead comes from the low-level charging rules rather than the destination "
                         "policy (a diagnostic, not deployable)")
-    p.add_argument("--encoder", choices=("mean", "attn"), default="mean",
+    p.add_argument("--encoder", choices=("mean", "attn", "gru"), default="mean",
                    help="controller encoder: mean = each charger encoded alone and averaged (published); attn = each "
                         "charger first pools over the other UAVs (attention weights from this UAV's own record of them: "
                         "forecast destination, distance, heard destination, age, battery), then one transformer block "
-                        "over the chargers, and the current charger attends to the rest for the context")
+                        "over the chargers, and the current charger attends to the rest for the context; gru = the mean encoder followed "
+                        "by a GRU over each UAV's own sequence of decisions (a recurrent policy, rMAPPO-style), trained "
+                        "by backpropagation through each UAV's whole episode. With --memories raw this is the end-to-end "
+                        "recurrent baseline: no world model at all")
     p.add_argument("--attn-peers", type=int, default=8,
                    help="attention encoder: the other UAVs each charger attends to, the N last known nearest to this "
                         "UAV (0 = all; -1 = none: attention over the chargers only, the teammate ablation)")
-    p.add_argument("--learner", choices=("ppo", "ddqn"), default="ppo",
+    p.add_argument("--learner", choices=("ppo", "ddqn", "qmix"), default="ppo",
                    help="ppo (published) or ddqn: the same network read as Q values (destination head Q(s, charger), "
                         "charge head Q(s, destination, charge)), Double DQN with a replay and a soft target network, "
-                        "epsilon-greedy; the warm start becomes teacher demonstrations in the replay (DQfD)")
-    p.add_argument("--replay", type=int, default=50_000, help="ddqn: decisions kept in the replay")
+                        "epsilon-greedy; the warm start becomes teacher demonstrations in the replay (DQfD). qmix: the same Double "
+                        "DQN with a QMIX mixing network over all UAVs' destination utilities, trained on the team "
+                        "routing reward (value decomposition, CTDE); the charge head stays per-UAV Double DQN")
+    p.add_argument("--replay", type=int, default=50_000, help="ddqn / qmix: decisions kept in the replay")
+    p.add_argument("--qmix-embed", type=int, default=32, help="qmix: width of the mixing network")
+    p.add_argument("--qmix-refresh", type=int, default=100,
+                   help="qmix: updates between refreshes of the teammates' cached utilities in the replay (online and "
+                        "target networks); between refreshes a teammate's utility enters the mixer as last computed")
     p.add_argument("--dqn-replay-ratio", type=float, default=4.0,
                    help="ddqn: each new decision is sampled about this many times (updates = ratio x new / minibatch)")
     p.add_argument("--dqn-tau", type=float, default=0.01, help="ddqn: soft target update per gradient step")
@@ -273,10 +287,12 @@ def parse(argv=None):
     if a.quick:
         a.train_episodes, a.episodes_per_iter, a.eval_worlds, a.ppo_epochs = 4, 2, 2, 2
         a.val_worlds, a.val_every, a.bc_episodes, a.bc_epochs = 2, 2, 2, 2
-        a.dqn_pretrain, a.dqn_demo_cap = 4, 600
+        a.dqn_pretrain, a.dqn_demo_cap, a.qmix_refresh = 4, 600, 2
         a.mem_epochs = a.lren_epochs = 2
         a.max_train, a.max_eval, a.map_max_train = 5000, 5000, 3000
         b.max_train, b.max_eval = 5000, 5000
+    if a.encoder == "gru" and a.learner != "ppo":
+        ap.error("--encoder gru is implemented for --learner ppo only")
     world_settings(a, b)
     b.chg_energy, b.teacher_soc_need, b.oracle_intent = a.chg_energy, a.teacher_soc, a.oracle_intent
     b.shield_info = getattr(a, "shield_info", "local")
@@ -318,7 +334,7 @@ def cmd_fit(a, b):
     os.makedirs(mdir, exist_ok=True)
     V.check_config(os.path.join(a.ctrl_out, "fit_config.json"), argparse.Namespace(**{**vars(b), **vars(a)}),
                    ("k_token", "k_map", "linear_map", "latent_bits") + MEM_KEYS, "fitted V and M")
-    mems = list(dict.fromkeys(base_arm(m) for m in a.memories if base_arm(m) != "none"))
+    mems = list(dict.fromkeys(base_arm(m) for m in a.memories if base_arm(m) not in ("none", "raw")))
     missing = [(m, s) for m in mems for s in range(n_mem_seeds(a))
             if not os.path.exists(os.path.join(mdir, f"mem_{m}_s{s}.pt"))]
     backfill = [(m, s) for m in mems for s in range(n_mem_seeds(a)) if (m, s) not in missing and
@@ -554,11 +570,20 @@ def h_stats(m, D):
 
 def h_width(a, mem, seed):
     mem = base_arm(mem)
-    if mem == "none":
+    if mem in ("none", "raw"):
         return 0
     n = len(torch.load(os.path.join(a.ctrl_out, "models", f"mem_{mem}_s{mem_seed(a, seed)}.pt"),
                        weights_only=False)["h_mu"])
     return min(a.h_dim, n) if a.h_dim > 0 else n
+
+
+def ctrl_dim(a, vis, mem, seed):
+    """Per-charger input width of the controller: [z, z_map, h, forecast] from the world model, or, for the raw
+    arm (no world model), the standardised raw token features, a known-map flag and the share of the other UAVs
+    heard (within --intent-min) to be heading there."""
+    if base_arm(mem) == "raw":
+        return len(vis["ch_stats"][0]) + 2
+    return vis["k_token"] + vis["k_map"] + h_width(a, mem, seed) + 1
 
 
 def load_memory(path, dev="cpu"):
@@ -630,8 +655,22 @@ class OnlineWM:
         tn = max(min(t - 1, s.t_obs), 0)
         return s.token(tn, np.array([[u.id_x, u.id_y]], np.float32), np.array([u.state[0][2]], np.float32), [i])[0]
 
+    def raw_now(s, i, t, u):
+        """The raw arm's input for UAV i deciding during minute t: the standardised token features before PCA
+        (the same knowledge token_now encodes), (K, n)."""
+        tn = max(min(t - 1, s.t_obs), 0)
+        X = s.token_X(tn, np.array([[u.id_x, u.id_y]], np.float32), np.array([u.state[0][2]], np.float32), [i])
+        return X.reshape(s.K, -1).astype(np.float32)
+
     def token(s, t, uav_xy, uav_soc, rows=None):
         """Tokens for every UAV (or just rows) from knowledge up to the end of minute t."""
+        v = s.v
+        rows = np.arange(s.U) if rows is None else np.asarray(rows)
+        X = s.token_X(t, uav_xy, uav_soc, rows)
+        return ((v["tok"].enc(X) - v["zmu"]) / v["zsd"]).astype(np.float32).reshape(len(rows), s.K, -1)
+
+    def token_X(s, t, uav_xy, uav_soc, rows=None):
+        """Standardised, clipped token features (U * K, n) for every UAV (or just rows) at minute t."""
         v = s.v
         rows = np.arange(s.U) if rows is None else np.asarray(rows)
         U, K = len(rows), s.K
@@ -645,8 +684,7 @@ class OnlineWM:
                             np.broadcast_to(s.to_base, (U, K))[..., None], batt[..., None]],
                            2).astype(np.float64)
         mu, sd = v["ch_stats"]
-        X = np.clip((X - mu) / sd, -v["z_clip"], v["z_clip"]).reshape(U * K, -1)
-        return ((v["tok"].enc(X) - v["zmu"]) / v["zsd"]).astype(np.float32).reshape(U, K, -1)
+        return np.clip((X - mu) / sd, -v["z_clip"], v["z_clip"]).reshape(U * K, -1)
 
     def minute(s, t, obs_t, known_t, uav_xy, uav_soc, docked):
         """End of minute t: record each UAV's knowledge; on token minutes update h, then z. known_t (U, K): the
@@ -706,14 +744,19 @@ class Controller(nn.Module):
             s.cval = nn.Sequential(nn.Linear(2 * H, H), nn.Tanh(), nn.Linear(H, 2))
         s.enc = nn.Sequential(nn.Linear(dc, 2 * H), nn.Tanh(), nn.Linear(2 * H, H), nn.Tanh())
         s.ctx = nn.Sequential(nn.Linear(2 * H, H), nn.Tanh())
+        if encoder == "gru":                               # recurrent policy over the UAV's own decisions
+            s.rnn = nn.GRU(H, H, batch_first=True)
+            s._hn = None
         s.dest = nn.Sequential(nn.Linear(2 * H, H), nn.Tanh(), nn.Linear(H, 1))
         s.chg = nn.Sequential(nn.Linear(3 * H, H), nn.Tanh(), nn.Linear(H, nC))
         s.val = nn.Sequential(nn.Linear(H, H), nn.Tanh(), nn.Linear(H, 2))
 
-    def forward(s, F, mask, here, R=None, Rm=None):
+    def forward(s, F, mask, here, R=None, Rm=None, h0=None, seq=None):
         """F (B, K, dc), mask (B, K) True = allowed destination, here (B,). Rows that are neither allowed nor
         the current charger are padding. Attention encoder only: R (B, K, J, 5) relations to the other UAVs, Rm (B, J)
-        True = a real UAV (not padding)."""
+        True = a real UAV (not padding). GRU encoder only: online, h0 (1, B, H) is each row's previous hidden state
+        (None = the episode's first decision) and the new one is left in s._hn; in training, seq = (sequence id,
+        step) of each row, rows holding whole sequences, and the GRU runs over each sequence from a zero state."""
         e = s.enc(F)
         ar = torch.arange(F.shape[1], device=F.device)[None]
         vb = mask | (ar == here[:, None])
@@ -738,6 +781,15 @@ class Controller(nn.Module):
             pool = (e * valid[..., None]).sum(1) / valid.sum(1, keepdim=True).clamp(min=1.0)
             eh = e[torch.arange(len(F)), here]
         q = s.ctx(torch.cat([eh, pool], -1))
+        if s.encoder == "gru":
+            if seq is None:
+                out, s._hn = s.rnn(q[:, None], h0)
+                q = out[:, 0]
+            else:
+                sid, step = seq
+                Q = q.new_zeros(int(sid.max()) + 1, int(step.max()) + 1, q.shape[1])
+                Q[sid, step] = q
+                q = s.rnn(Q)[0][sid, step]
         logit = s.dest(torch.cat([e, q[:, None].expand_as(e)], -1)).squeeze(-1)
         return logit.masked_fill(~mask, -1e9), q, e, eh
 
@@ -771,6 +823,7 @@ class CtrlAgent:
         s.learner = getattr(net, "learner", "ppo") if net is not None else "ppo"
         s.peers = getattr(net, "peers", 8) if net is not None else 8
         s.uav, s.commit, s.records, s.dec_time, s._R = None, {}, [], 0.0, None
+        s.hid, s._i = {}, 0                                # GRU encoder: each UAV's hidden state this episode
 
     def start(s, chs, uavs, is_base, t_ref, know):
         s.chs, s.uavs, s.is_base, s.t_ref, s.know = chs, uavs, is_base, t_ref, know
@@ -782,8 +835,18 @@ class CtrlAgent:
         """For every charger, UAV i's world model output: [z, z_map, h, forecast share of the other UAVs heading
         there]. z is re-encoded from its knowledge now; a charger's map is known once it has heard from it."""
         wm, t = s.wm, s.t_ref[0]
-        z = wm.token_now(i, t, s.uavs[i])
         known = (s.know.ref[i] > -10_000.0) | s.is_base
+        if getattr(wm, "raw", False):       # no world model: raw token features, known-map flag, heard claims
+            X = wm.raw_now(i, t, s.uavs[i])
+            k = s.know
+            heard = np.zeros(s.K, np.float32)
+            for j in range(len(s.uavs)):
+                c = int(k.intent[i, j])
+                if j != i and 0 <= c < s.K and t - k.intent_t[i, j] <= k.intent_min:
+                    heard[c] += 1.0 / max(len(s.uavs) - 1, 1)
+            s._R = None
+            return np.concatenate([X, known[:, None].astype(np.float32), heard[:, None]], 1), s.allowed[here].copy()
+        z = wm.token_now(i, t, s.uavs[i])
         p, Pj = dest_probs(s.dest, z, s.know.peers(t)[i], i, s.xy / wm.dim)
         occ = (p.sum(0) / len(p)).astype(np.float32) if len(p) else np.zeros(s.K, np.float32)
         F = np.concatenate([z, wm.zm * known[:, None], wm.h[i], occ[:, None]], 1).astype(np.float32)
@@ -819,8 +882,11 @@ class CtrlAgent:
             Fin = torch.cat([Ft, Pt], -1) if s.priv == "actor" else Ft
             Rt = torch.from_numpy(s._R.astype(np.float32))[None] if s._R is not None else None
             Rmt = torch.ones((1, s._R.shape[1]), dtype=torch.bool) if s._R is not None else None
-            logit, q, e, eh = s.net(Fin, Mt, Ht, Rt, Rmt)
-            if s.learner == "ddqn":                    # epsilon-greedy on the Q values (sample = epsilon)
+            gru = s.encoder == "gru"
+            logit, q, e, eh = s.net(Fin, Mt, Ht, Rt, Rmt, h0=s.hid.get(s._i) if gru else None)
+            if gru:
+                s.hid[s._i] = s.net._hn
+            if s.learner in ("ddqn", "qmix"):          # epsilon-greedy on the Q values (sample = epsilon)
                 eps = float(s.sample) if type(s.sample) is float else 0.0
                 ok = np.flatnonzero(mask)
                 d = int(np.random.choice(ok)) if np.random.rand() < eps else int(logit[0].argmax())
@@ -847,6 +913,7 @@ class CtrlAgent:
         if not mask.any():
             return here
         s._P = s.privileged(i) if s.priv != "none" else None
+        s._i = i
         d, c, lpd, lpc, v = s.decide(F, mask, here)
         s.dec_time += time.perf_counter() - t0
         return s.commit_to(u, i, here, F, mask, d, c, lpd, lpc, v)
@@ -918,12 +985,15 @@ class BaselineAgent:
     def make(s, chs, uavs, rng, know=None, t_ref=None):
         from sim_mods import ablation
         s.chs, s.uavs, s.know, s.t_ref, s.speed = chs, uavs, know, t_ref, ablation.UAV_SPEED
-        s.pol = V.VisitPolicy("greedy" if s.kind == "greedy_heard" else s.kind, chs, uavs, rng, ablation.UAV_SPEED)
+        s.pol = V.VisitPolicy("greedy" if s.kind in ("greedy_heard", "whittle", "whittle_heard") else s.kind, chs, uavs,
+                              rng, ablation.UAV_SPEED)
 
     def act(s, state):
         t0 = time.perf_counter()
         if s.kind == "greedy_heard":
             r = s.heard(s.uav)
+        elif s.kind in ("whittle", "whittle_heard"):
+            r = s.whittle(s.uav, state, s.kind == "whittle")
         else:
             s.pol.uav = s.uav
             r = s.pol.act(state)
@@ -946,6 +1016,46 @@ class BaselineAgent:
             if sc > best_s:
                 best, best_s = c, sc
         k.announce(i, best, t)
+        return best
+
+
+    def whittle(s, u, state, privileged):
+        """Whittle-index scheduling (Kadota et al. 2018, closed-form index for AoI over unreliable channels) adapted
+        to UAVs that fly to their client. Charger c is a client whose age h is counted in slots of WHITTLE_SLOT
+        minutes at the UAV's arrival (peak AoI now + flight time); a visit succeeds with probability p (1, or
+        WHITTLE_P_LOW if the UGV is at or below its 10 % reserve); with one transmission per frame (T = 1) the index
+        is C(h) = p h (h + (2 - p) / p) (unit weights, as the routing reward weights chargers equally). Since a visit
+        costs flight time, the UAV picks the charger with the highest index per slot of its time, C / (flight slots
+        + 1), skipping chargers claimed by other UAVs: privileged = the true peak AoI, UGV charge and destinations
+        (like greedy); otherwise this UAV's own knowledge and heard claims (like greedy_heard), announced the same
+        way."""
+        i = s.uavs.index(u)
+        here = u.target.cluster_num if u.target is not None and u.target.type == 2 else -1
+        K = len(s.chs)
+        if privileged:
+            claimed = {v.targetHead.cluster_num for v in s.uavs
+                       if v is not u and v.targetHead is not None and not v.crash}
+        else:
+            k, t = s.know, s.t_ref[0]
+            claimed = {int(k.intent[i, j]) for j in range(len(s.uavs))
+                       if j != i and k.intent[i, j] >= 0 and t - k.intent_t[i, j] <= k.intent_min}
+        best, best_s = (here + 1) % K, -1e18
+        for c, ch in enumerate(s.chs):
+            if c == here or c in claimed:
+                continue
+            fly = math.hypot(ch.id_x - u.id_x, ch.id_y - u.id_y) / (s.speed * 60)
+            aoi = state[c + 1][2] if privileged else s.know.estP[i, c]
+            if getattr(ch, "is_base", False):
+                p = 1.0
+            else:
+                soc = ch.stored_energy if privileged else u.known_charge(ch)
+                p = 1.0 if soc > 10.0 else WHITTLE_P_LOW
+            h = (max(float(aoi), 0.0) + fly) / WHITTLE_SLOT
+            sc = p * h * (h + (2.0 - p) / p) / (fly / WHITTLE_SLOT + 1.0)
+            if sc > best_s:
+                best, best_s = c, sc
+        if not privileged:
+            s.know.announce(i, best, s.t_ref[0])
         return best
 
 
@@ -1192,9 +1302,10 @@ def _init_worker(ctrl_out, mem, seed, charging, b, hidden, h_dim=0, near="0", pr
     if mem is None:
         return
     vis = pickle.load(open(os.path.join(ctrl_out, "models", "vision.pkl"), "rb"))
-    m, meta = (None, None) if mem == "none" else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
+    m, meta = (None, None) if mem in ("none", "raw") else load_memory(os.path.join(ctrl_out, "models", f"mem_{mem}_s{seed}.pt"))
     _W["wm"] = OnlineWM(vis, m, meta, h_dim)
-    dc = vis["k_token"] + vis["k_map"] + _W["wm"].hd + 1
+    _W["wm"].raw = mem == "raw"
+    dc = len(vis["ch_stats"][0]) + 2 if mem == "raw" else vis["k_token"] + vis["k_map"] + _W["wm"].hd + 1
     dd = torch.load(os.path.join(ctrl_out, "models", "dest.pt"), weights_only=False)
     _W["dest"] = DestNet(dd["f"])
     _W["dest"].load_state_dict(dd["state"])
@@ -1211,12 +1322,13 @@ def _rollout(job):
         if kind == "ctrl":
             _W["net"].load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
             agent = CtrlAgent(_W["net"], _W["wm"], _W["charges"], sample, _W["dest"], _W["near"])
+            agent.record_priv = _W.get("learner") == "qmix"     # the QMIX mixer's state (training only)
             torch.manual_seed(world)
             out = run_world(world, _W["b"], agent, _W["wm"], _W["oracle"])
         elif kind == "teacher":                                # weights = --teacher-soc here
             ta = TeacherAgent(_W["wm"], _W["charges"], weights, _W["dest"], _W["near"], _W.get("encoder", "mean"),
                               _W.get("peers", 8))
-            ta.record_priv = _W.get("priv", "none") != "none"
+            ta.record_priv = _W.get("priv", "none") != "none" or _W.get("learner") == "qmix"
             ta.privileged_teacher = _W.get("priv", "none") == "actor" or _W.get("teacher_info") == "full"
             out = run_world(world, _W["b"], ta, _W["wm"], _W["oracle"])
         else:
@@ -1266,7 +1378,7 @@ def advantages(ep, a):
             nxt = delta + Ds[k] * a.lam * (nxt if k + 1 < len(rs) else 0.0)
             A[k] = nxt
         for k, r in enumerate(rs):
-            out.append(dict(r, adv=A[k], ret=A[k] + r["v"]))
+            out.append(dict(r, adv=A[k], ret=A[k] + r["v"], ep=ep.get("world", 0)))
     return out
 
 
@@ -1289,6 +1401,40 @@ def batch_tensors(rows, dev):
     if "adv" in rows[0]:
         out.update(adv=st("adv"), ret=st("ret"))
     out.update(relation_tensors(rows, Kmax, dev))
+    if "ep" in rows[0]:                                    # GRU encoder: each UAV's decisions in an episode, in order
+        keys = {}
+        sid = np.array([keys.setdefault((r["ep"], r["uav"]), len(keys)) for r in rows], np.int64)
+        tt = np.array([r["t"] for r in rows])
+        step = np.zeros(n, np.int64)
+        prev, k = -1, 0
+        for i in np.lexsort((tt, sid)):
+            k = k + 1 if sid[i] == prev else 0
+            prev = sid[i]
+            step[i] = k
+        out.update(sid=torch.tensor(sid, device=dev), step=torch.tensor(step, device=dev))
+    return out
+
+
+def minibatches(net, B, n, size, dev, shuffle=True):
+    """Row index batches of about `size` rows. For the GRU encoder each batch holds whole sequences (one UAV's
+    decisions in one episode), so the recurrence sees every step from the episode's start."""
+    if getattr(net, "encoder", "mean") != "gru" or B.get("sid") is None:
+        idx = torch.randperm(n, device=dev) if shuffle else torch.arange(n, device=dev)
+        return list(idx.split(size))
+    groups = {}
+    for i, g in enumerate(B["sid"].cpu().numpy()):
+        groups.setdefault(int(g), []).append(i)
+    keys = list(groups)
+    if shuffle:
+        np.random.shuffle(keys)
+    out, cur = [], []
+    for g in keys:
+        cur += groups[g]
+        if len(cur) >= size:
+            out.append(torch.tensor(cur, device=dev))
+            cur = []
+    if cur:
+        out.append(torch.tensor(cur, device=dev))
     return out
 
 
@@ -1309,7 +1455,10 @@ def fwd(net, B, idx):
     """The controller's forward pass on rows idx of a batch."""
     R = B["R"][idx] if B.get("R") is not None else None
     Rm = B["Rm"][idx] if B.get("Rm") is not None else None
-    return net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx], R, Rm)
+    seq = None
+    if getattr(net, "encoder", "mean") == "gru":
+        seq = (torch.unique(B["sid"][idx], return_inverse=True)[1], B["step"][idx])
+    return net(actor_in(net, B, idx), B["mask"][idx], B["here"][idx], R, Rm, seq=seq)
 
 
 def actor_in(net, B, idx):
@@ -1329,7 +1478,7 @@ def ppo_update(net, opt, rows, a, dev):
     n = len(rows)
     stats = []
     for _ in range(a.ppo_epochs):
-        for idx in torch.randperm(n, device=dev).split(a.minibatch):
+        for idx in minibatches(net, B, n, a.minibatch, dev):
             logit, q, e, eh = fwd(net, B, idx)
             pd_ = torch.distributions.Categorical(logits=logit)
             cl = net.charge_logits(q, e, eh, B["d"][idx])
@@ -1355,7 +1504,7 @@ def match_teacher(net, B, n, dev, chunk=2048):
     encoder needs hundreds of GB."""
     hit_d = hit_c = 0
     with torch.no_grad():
-        for idx in torch.arange(n, device=dev).split(chunk):
+        for idx in minibatches(net, B, n, chunk, dev, shuffle=False):
             logit, q, e, eh = fwd(net, B, idx)
             hit_d += (logit.argmax(1) == B["d"][idx]).sum().item()
             hit_c += (net.charge_logits(q, e, eh, B["d"][idx]).argmax(1) == B["c"][idx]).sum().item()
@@ -1372,7 +1521,7 @@ def warm_start(net, a, ex, seed, dev, tag):
     ce = nn.CrossEntropyLoss()
     net.train()
     for _ in range(a.bc_epochs):
-        for idx in torch.randperm(len(rows), device=dev).split(a.minibatch):
+        for idx in minibatches(net, B, len(rows), a.minibatch, dev):
             logit, q, e, eh = fwd(net, B, idx)
             cl = net.charge_logits(q, e, eh, B["d"][idx])
             loss = ce(logit, B["d"][idx]) + ce(cl, B["c"][idx]) + a.vcoef * ((critic_out(net, B, idx, q) -
@@ -1394,7 +1543,7 @@ def warm_start(net, a, ex, seed, dev, tag):
 
 
 def train_one(a, b, mem, charging, seed):
-    if getattr(a, "learner", "ppo") == "ddqn":
+    if getattr(a, "learner", "ppo") in ("ddqn", "qmix"):
         return train_one_ddqn(a, b, mem, charging, seed)
     cdir = os.path.join(a.ctrl_out, "ctrl")
     os.makedirs(cdir, exist_ok=True)
@@ -1405,8 +1554,7 @@ def train_one(a, b, mem, charging, seed):
     dev = torch.device(b.device)
     torch.manual_seed(seed)
     vis = pickle.load(open(os.path.join(a.ctrl_out, "models", "vision.pkl"), "rb"))
-    hd = h_width(a, mem, seed)
-    net = Controller(vis["k_token"] + vis["k_map"] + hd + 1, len(CHARGE_SETS[charging]), a.ctrl_hidden,
+    net = Controller(ctrl_dim(a, vis, mem, seed), len(CHARGE_SETS[charging]), a.ctrl_hidden,
                      a.priv, PRIV_DIM, a.encoder, a.learner, peers=a.attn_peers).to(dev)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
     done = 0
@@ -1473,7 +1621,7 @@ def train_one(a, b, mem, charging, seed):
 # ==============================================================================================
 # Double DQN (--learner ddqn)
 # ==============================================================================================
-def transitions(ep, a, demo=False):
+def transitions(ep, a, demo=False, qmix=False):
     """One row per decision with its semi-MDP reward for each head (the same returns PPO uses: discounted sums
     between this UAV's decisions, times 1 - gamma), the discount to its next decision (0 at the end) and the offset
     of that next decision in the returned list (None at the end)."""
@@ -1494,11 +1642,73 @@ def transitions(ep, a, demo=False):
                 rt, rc = ep["d_tgt"][u, t0:t1], ep["d_chg"][u, t0:t1]
             else:
                 rt, rc = ep["r_tgt"][t0:t1], ep["r_chg_tr"][u, t0:t1]
+            if qmix:                                       # value decomposition learns from the team reward
+                rt = ep["r_tgt"][t0:t1]
             rc = rc - a.ugv_penalty * ep["drain"][u, t0:t1]
             out.append(dict(r, rew=(1 - g) * np.array([(w * rt).sum(), (w * rc).sum()], np.float32),
                             disc=0.0 if last else float(g ** (t1 - t0)), nxt=None if last else base + k + 1,
                             demo=demo))
+    if qmix:
+        mix_fields(out, ep, T)
     return out
+
+
+def mix_fields(out, ep, T):
+    """QMIX: for each decision, the teammates' commitments in force when it is made (each other living UAV's latest
+    decision at or before that minute, as offsets into out) and the mixer's global state (the simulator's true
+    per-charger state pooled over chargers, mean and max, and the time of day; centralised training only)."""
+    import bisect
+    per = {}
+    for j, r in enumerate(out):
+        per.setdefault(r["uav"], ([], []))
+        per[r["uav"]][0].append(r["t"])
+        per[r["uav"]][1].append(j)
+    died = ep["died_at"]
+    for r in out:
+        t0, u = r["t"], r["uav"]
+        co = []
+        for v, (ts, ids) in per.items():
+            if v == u or died[v] < t0:
+                continue
+            k = bisect.bisect_right(ts, t0) - 1
+            if k >= 0:
+                co.append(ids[k])
+        P = r.get("P")
+        st = np.concatenate([P.mean(0), P.max(0), [t0 / T]]) if P is not None else np.zeros(2 * PRIV_DIM + 1)
+        r["co"], r["state"] = co, st.astype(np.float32)
+
+
+class QMixer(nn.Module):
+    """QMIX mixing network (Rashid et al. 2018): Q_tot = monotonic function of every UAV's utility, with weights
+    from hypernetworks on the global state (absolute values keep dQ_tot / dQ_i >= 0)."""
+
+    def __init__(s, n_agents, sdim, E=32):
+        super().__init__()
+        s.n, s.E = n_agents, E
+        s.w1 = nn.Sequential(nn.Linear(sdim, E), nn.ReLU(), nn.Linear(E, n_agents * E))
+        s.b1 = nn.Linear(sdim, E)
+        s.w2 = nn.Sequential(nn.Linear(sdim, E), nn.ReLU(), nn.Linear(E, E))
+        s.v = nn.Sequential(nn.Linear(sdim, E), nn.ReLU(), nn.Linear(E, 1))
+
+    def forward(s, Q, st):
+        w1 = s.w1(st).abs().view(-1, s.n, s.E)
+        h = nn.functional.elu(torch.bmm(Q[:, None], w1)[:, 0] + s.b1(st))
+        return (h * s.w2(st).abs()).sum(1) + s.v(st)[:, 0]
+
+
+def refresh_q(net, tgt, rep, dev, only_new=False, chunk=4096):
+    """QMIX: cache each stored decision's utility (chosen destination) under the online and target networks; a
+    teammate's utility enters the mixer from this cache."""
+    keys = [k for k, r in rep.rows.items() if not (only_new and "qd" in r)]
+    for i in range(0, len(keys), chunk):
+        part = [rep.rows[k] for k in keys[i:i + chunk]]
+        B = batch_tensors(part, dev)
+        idx = torch.arange(len(part), device=dev)
+        with torch.no_grad():
+            qo = fwd(net, B, idx)[0].gather(1, B["d"][:, None])[:, 0].cpu().numpy()
+            qt = fwd(tgt, B, idx)[0].gather(1, B["d"][:, None])[:, 0].cpu().numpy()
+        for r, x, y in zip(part, qo, qt):
+            r["qd"], r["qt"] = float(x), float(y)
 
 
 class Replay:
@@ -1514,6 +1724,8 @@ class Replay:
             r = dict(r)
             if r["nxt"] is not None:
                 r["nxt"] = ids[r["nxt"]]
+            if "co" in r:
+                r["co"] = [ids[c] for c in r["co"]]
             s.rows[i] = r
         s.next_id += len(rows)
         while len(s.rows) > s.cap:
@@ -1525,6 +1737,13 @@ class Replay:
         rows = [s.rows[k] for k in keys]
         nxt = [s.rows[r["nxt"]] if r["nxt"] is not None else r for r in rows]
         return rows, nxt
+
+    def sample_mix(s, n, rng):
+        """QMIX: rows, their successors, and for each the teammates' (uav, online, target) cached utilities."""
+        rows, nxt = s.sample(n, rng)
+        co = lambda r: [(s.rows[c]["uav"], s.rows[c].get("qd", 0.0), s.rows[c].get("qt", 0.0))
+                        for c in r.get("co", []) if c in s.rows]
+        return rows, nxt, [co(r) for r in rows], [co(r) for r in nxt]
 
     def __len__(s):
         return len(s.rows)
@@ -1558,6 +1777,51 @@ def dqn_loss(net, tgt, rows, nxt, a, dev, scale):
     return loss
 
 
+def qmix_loss(net, tgt, mix, tmix, rows, nxt, co, nco, a, dev, scale):
+    """QMIX on the destination head: Q_tot = mix(utility of the deciding UAV's choice, its teammates' cached
+    utilities for their commitments; state), TD target from the same UAV's next decision (Double DQN: online
+    argmax, target value; teammates' target utilities), team routing reward. The charge head stays per-UAV
+    Double DQN, and teacher decisions keep the DQfD margin."""
+    n = len(rows)
+    B, NB = batch_tensors(rows, dev), batch_tensors(nxt, dev)
+    allx = torch.arange(n, device=dev)
+    logit, q, e, eh = fwd(net, B, allx)
+    qd = logit.gather(1, B["d"][:, None])[:, 0]
+    cl = net.charge_logits(q, e, eh, B["d"])
+    qc = cl.gather(1, B["c"][:, None])[:, 0]
+    rew = torch.tensor(np.array([r["rew"] for r in rows]), device=dev) / scale
+    disc = torch.tensor([r["disc"] for r in rows], dtype=torch.float32, device=dev)
+    st = torch.tensor(np.array([r["state"] for r in rows]), device=dev)
+    stn = torch.tensor(np.array([r["state"] for r in nxt]), device=dev)
+    nU = mix.n
+    base, base_n = np.zeros((n, nU), np.float32), np.zeros((n, nU), np.float32)
+    for i in range(n):
+        for u, qo, _ in co[i]:
+            base[i, u] = qo
+        for u, _, qt in nco[i]:
+            base_n[i, u] = qt
+    own = torch.tensor([r["uav"] for r in rows], device=dev)
+    Qm = torch.tensor(base, device=dev).scatter(1, own[:, None], qd[:, None])
+    qtot = mix(Qm, st)
+    with torch.no_grad():
+        lo, qo_, eo, eho = fwd(net, NB, allx)
+        dn = lo.argmax(1)
+        cn = net.charge_logits(qo_, eo, eho, dn).argmax(1)
+        lt, qt_, et, eht = fwd(tgt, NB, allx)
+        qn = lt.gather(1, dn[:, None])[:, 0]
+        own_n = torch.tensor([r["uav"] for r in nxt], device=dev)
+        Qn = torch.tensor(base_n, device=dev).scatter(1, own_n[:, None], qn[:, None])
+        yd = rew[:, 0] + disc * tmix(Qn, stn)
+        yc = rew[:, 1] + disc * tgt.charge_logits(qt_, et, eht, dn).gather(1, cn[:, None])[:, 0]
+    loss = nn.functional.smooth_l1_loss(qtot, yd) + nn.functional.smooth_l1_loss(qc, yc)
+    demo = torch.tensor([bool(r.get("demo")) for r in rows], device=dev)
+    if a.dqn_margin > 0 and demo.any():
+        md = a.dqn_margin * (torch.arange(logit.shape[1], device=dev)[None] != B["d"][:, None]).float()
+        mc = a.dqn_margin * (torch.arange(cl.shape[1], device=dev)[None] != B["c"][:, None]).float()
+        loss = loss + ((logit + md).max(1).values - qd)[demo].mean() + ((cl + mc).max(1).values - qc)[demo].mean()
+    return loss
+
+
 def train_one_ddqn(a, b, mem, charging, seed):
     """The same controller network read as Q values: the destination head scores Q(s, charger), the charge head
     Q(s, destination, charge), each trained on its own reward stream (as PPO's two value heads are). Double DQN
@@ -1574,11 +1838,18 @@ def train_one_ddqn(a, b, mem, charging, seed):
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     vis = pickle.load(open(os.path.join(a.ctrl_out, "models", "vision.pkl"), "rb"))
-    hd = h_width(a, mem, seed)
-    net = Controller(vis["k_token"] + vis["k_map"] + hd + 1, len(CHARGE_SETS[charging]), a.ctrl_hidden,
-                     a.priv, PRIV_DIM, a.encoder, "ddqn", peers=a.attn_peers).to(dev)
+    net = Controller(ctrl_dim(a, vis, mem, seed), len(CHARGE_SETS[charging]), a.ctrl_hidden,
+                     a.priv, PRIV_DIM, a.encoder, a.learner, peers=a.attn_peers).to(dev)
     tgt = copy.deepcopy(net)
     opt = torch.optim.Adam(net.parameters(), lr=a.lr)
+    qm = a.learner == "qmix"
+    mx = dict(mix=None, tmix=None, opt=None)               # QMIX mixer, built once the fleet size is known
+
+    def ensure_mixer(n_agents):
+        if mx["mix"] is None:
+            mx["mix"] = QMixer(n_agents, 2 * PRIV_DIM + 1, a.qmix_embed).to(dev)
+            mx["tmix"] = copy.deepcopy(mx["mix"])
+            mx["opt"] = torch.optim.Adam(mx["mix"].parameters(), lr=a.lr)
     buf = Replay(a.replay)
     demo_buf = Replay(10 ** 12)          # teacher decisions kept for the whole run (DQfD), up to --dqn-demo-cap
     done, scale = 0, None
@@ -1589,6 +1860,11 @@ def train_one_ddqn(a, b, mem, charging, seed):
         tgt.load_state_dict(c["tgt"])
         opt.load_state_dict(c["opt"])
         done, scale, best = c["episodes"], c["scale"], c["best"]
+        if c.get("mix") is not None:
+            ensure_mixer(c["mix_n"])
+            mx["mix"].load_state_dict(c["mix"])
+            mx["tmix"].load_state_dict(c["tmix"])
+            mx["opt"].load_state_dict(c["mopt"])
         print(f"train {tag}: resuming after {done} episodes (the replay starts empty again)", flush=True)
     log = os.path.join(a.ctrl_out, "ctrl_train.csv")
     vworlds = [VAL_WORLD_BASE + i for i in range(a.val_worlds)]
@@ -1600,31 +1876,55 @@ def train_one_ddqn(a, b, mem, charging, seed):
 
     def soft_update():
         with torch.no_grad():
-            for pt, po in zip(tgt.parameters(), net.parameters()):
+            pairs = list(zip(tgt.parameters(), net.parameters()))
+            if mx["mix"] is not None:
+                pairs += list(zip(mx["tmix"].parameters(), mx["mix"].parameters()))
+            for pt, po in pairs:
                 pt.mul_(1 - a.dqn_tau).add_(a.dqn_tau * po)
 
     def draw(n):
         nd = n if len(buf) == 0 else (int(round(a.dqn_demo_frac * n)) if len(demo_buf) else 0)
-        rows, nxt = demo_buf.sample(nd, rng) if nd else ([], [])
+        take = (lambda r, k: r.sample_mix(k, rng)) if qm else (lambda r, k: r.sample(k, rng))
+        parts = [take(demo_buf, nd)] if nd else []
         if n - nd:
-            r2, n2 = buf.sample(n - nd, rng)
-            rows, nxt = rows + r2, nxt + n2
-        return rows, nxt
+            parts.append(take(buf, n - nd))
+        return tuple(sum((list(p[i]) for p in parts), []) for i in range(4 if qm else 2))
+
+    def refresh(only_new=False):
+        if qm:
+            for r_ in (demo_buf, buf):
+                refresh_q(net, tgt, r_, dev, only_new)
 
     def updates(n):
         net.train()
         ls = []
-        for _ in range(n):
-            rows, nxt = draw(a.minibatch)
-            loss = dqn_loss(net, tgt, rows, nxt, a, dev, scale)
+        for k in range(n):
+            if qm:
+                if k and k % a.qmix_refresh == 0:
+                    refresh()
+                rows, nxt, co, nco = draw(a.minibatch)
+                loss = qmix_loss(net, tgt, mx["mix"], mx["tmix"], rows, nxt, co, nco, a, dev, scale)
+                mx["opt"].zero_grad()
+            else:
+                rows, nxt = draw(a.minibatch)
+                loss = dqn_loss(net, tgt, rows, nxt, a, dev, scale)
             opt.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(net.parameters(), 1.0)
             opt.step()
+            if qm:
+                nn.utils.clip_grad_norm_(mx["mix"].parameters(), 1.0)
+                mx["opt"].step()
             soft_update()
             ls.append(loss.item())
         net.eval()
         return float(np.mean(ls)) if ls else np.nan
+
+    def ckpt_extra():
+        if mx["mix"] is None:
+            return {}
+        return dict(mix=mx["mix"].state_dict(), tmix=mx["tmix"].state_dict(), mopt=mx["opt"].state_dict(),
+                    mix_n=mx["mix"].n)
 
     with pool(a, mem, seed, charging, b) as ex:
         if a.warm_start == "greedy" and not os.path.exists(ckpt):
@@ -1633,11 +1933,17 @@ def train_one_ddqn(a, b, mem, charging, seed):
             for ep in eps:                     # whole episodes, until the demonstration cap
                 if a.dqn_demo_cap and len(demo_buf) >= a.dqn_demo_cap:
                     break
-                demo_buf.add(transitions(ep, a, demo=True))
+                demo_buf.add(transitions(ep, a, demo=True, qmix=qm))
+                if qm:
+                    ensure_mixer(len(ep["died_at"]))
             rew = np.array([r["rew"] for r in demo_buf.rows.values()])
             scale = torch.tensor(np.maximum(rew.std(0), 1e-6), dtype=torch.float32, device=dev)
+            refresh()
             vl = updates(a.dqn_pretrain)
             tgt.load_state_dict(net.state_dict())
+            if qm:
+                mx["tmix"].load_state_dict(mx["mix"].state_dict())
+                refresh()
             demo_rows = list(demo_buf.rows.values())
             acc_d, acc_c = 0.0, 0.0
             for i in range(0, len(demo_rows), 20_000):              # bounded memory for the check
@@ -1654,7 +1960,7 @@ def train_one_ddqn(a, b, mem, charging, seed):
                   f"{a.dqn_pretrain} updates, teacher r_tgt {m['r_tgt']:.3f}): match greedy destination {acc_d:.0%}, "
                   f"charge {acc_c:.0%}; validation r_tgt {score:.3f}", flush=True)
             torch.save(dict(net=net.state_dict(), tgt=tgt.state_dict(), opt=opt.state_dict(), episodes=0,
-                            scale=scale, best=best), ckpt)
+                            scale=scale, best=best, **ckpt_extra()), ckpt)
         while done < a.train_episodes:
             t0 = time.time()
             n = min(a.episodes_per_iter, a.train_episodes - done)
@@ -1664,9 +1970,12 @@ def train_one_ddqn(a, b, mem, charging, seed):
             eps = list(ex.map(_rollout, [(wd, weights(), eps_, "ctrl") for wd in worlds]))
             new = 0
             for ep in eps:
-                rows = transitions(ep, a)
+                rows = transitions(ep, a, qmix=qm)
+                if qm:
+                    ensure_mixer(len(ep["died_at"]))
                 buf.add(rows)
                 new += len(rows)
+            refresh(only_new=True)
             if scale is None:
                 rew = np.array([r["rew"] for r in buf.rows.values()])
                 scale = torch.tensor(np.maximum(rew.std(0), 1e-6), dtype=torch.float32, device=dev)
@@ -1688,10 +1997,10 @@ def train_one_ddqn(a, b, mem, charging, seed):
                   f"peak AoI {m['peak_aoi']:.0f}  epsilon {eps_:.2f}  TD loss {vl:.4f}  replay {len(buf)}  "
                   f"({time.time() - t0:.0f}s){note}", flush=True)
             torch.save(dict(net=net.state_dict(), tgt=tgt.state_dict(), opt=opt.state_dict(), episodes=done,
-                            scale=scale, best=best), ckpt)
+                            scale=scale, best=best, **ckpt_extra()), ckpt)
     keep = best["net"] if best["net"] is not None else weights()
     torch.save(dict(net={k: torch.as_tensor(v) for k, v in keep.items()}, mem=mem, charging=charging, seed=seed,
-                    hidden=a.ctrl_hidden, priv=a.priv, encoder=a.encoder, learner="ddqn",
+                    hidden=a.ctrl_hidden, priv=a.priv, encoder=a.encoder, learner=a.learner,
                     best_episodes=best["episodes"], val_r_tgt=best["score"]), final)
     print(f"train {tag}: kept the policy from episode {best['episodes']} (validation r_tgt {best['score']:.3f})",
           flush=True)

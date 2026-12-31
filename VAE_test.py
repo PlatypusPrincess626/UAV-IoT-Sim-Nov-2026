@@ -616,14 +616,18 @@ RUN_KEYS = ("n_episodes", "val_frac", "test_frac", "history", "history_stride", 
             "max_probe", "max_epochs", "patience", "batch", "lr", "beta", "kl_tol")
 
 
-LEGACY = {"dqn_demo_frac": 0.0, "dqn_demo_cap": 0, "attn_peers": 8, "encoder": "mean", "learner": "ppo", "replay": 50000, "dqn_replay_ratio": 4.0, "dqn_tau": 0.01, "dqn_eps_start": 0.2, "dqn_eps_end": 0.02, "dqn_eps_frac": 0.5, "dqn_margin": 0.3, "dqn_pretrain": 1000, "shield_info": "local", "priv": "none", "teacher_info": "local", "rssm_deter": 128, "rssm_groups": 16, "rssm_classes": 16, "rssm_free": 1.0, "latent_bits": 8, "chg_energy": "raw", "oracle_intent": "fresh", "mem_seeds": 0, "lren_ema": [], "lren_mse": 0.0, "lren_dream": 0, "lren_dream_w": 10.0, "lren_select": "nll", "lren_init": "random", "knowledge": "fleet", "uav_alt": 60.0, "plora_m": 5000.0, "intent_min": 30.0, "supply_margin": 0.0,
+LEGACY = {"qmix_embed": 32, "qmix_refresh": 100, "dqn_demo_frac": 0.0, "dqn_demo_cap": 0, "attn_peers": 8, "encoder": "mean", "learner": "ppo", "replay": 50000, "dqn_replay_ratio": 4.0, "dqn_tau": 0.01, "dqn_eps_start": 0.2, "dqn_eps_end": 0.02, "dqn_eps_frac": 0.5, "dqn_margin": 0.3, "dqn_pretrain": 1000, "shield_info": "local", "priv": "none", "teacher_info": "local", "rssm_deter": 128, "rssm_groups": 16, "rssm_classes": 16, "rssm_free": 1.0, "latent_bits": 8, "chg_energy": "raw", "oracle_intent": "fresh", "mem_seeds": 0, "lren_ema": [], "lren_mse": 0.0, "lren_dream": 0, "lren_dream_w": 10.0, "lren_select": "nll", "lren_init": "random", "knowledge": "fleet", "uav_alt": 60.0, "plora_m": 5000.0, "intent_min": 30.0, "supply_margin": 0.0,
           "satellite_docks": 0, "scale": "none", "ch_scale": "area", "near_ch": "0", "max_seqs": 40_000}   # what a folder made before these settings existed used
 
 
 def inert(k, old, new):
-    """Settings that cannot change a run's results: the DQN options when neither the old nor the new run uses DDQN,
-    and the attention teammate count when neither uses the attention encoder."""
-    if (k == "replay" or k.startswith("dqn_")) and "ddqn" not in (old.get("learner", "ppo"), new.get("learner", "ppo")):
+    """Settings that cannot change a run's results: the DQN options when neither the old nor the new run uses DDQN
+    or QMIX, the QMIX options when neither uses QMIX, and the attention teammate count when neither uses the attention
+    encoder."""
+    learners = (old.get("learner", "ppo"), new.get("learner", "ppo"))
+    if (k == "replay" or k.startswith("dqn_")) and not {"ddqn", "qmix"} & set(learners):
+        return True
+    if k.startswith("qmix_") and "qmix" not in learners:
         return True
     if k == "attn_peers" and "attn" not in (old.get("encoder", "mean"), new.get("encoder", "mean")):
         return True
