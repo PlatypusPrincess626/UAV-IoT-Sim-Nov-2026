@@ -388,6 +388,10 @@ for cell, data, cdir, mb, h, gate in ATTN:
 #             features + heard claims, a GRU over each UAV's decisions; 3 seeds
 #   qmix      QMIX value decomposition (Rashid et al., ICML 2018 / JMLR 2020) on the same world model as the
 #             published controller, team routing reward; 3 seeds
+#   grutok    diagnostic for the rppo result: the same GRU controller on the 16 B PCA token (no REN memory), so
+#             recurrence is tested without the uncompressed raw features; 3 seeds
+#   grulren   candidate recipe: the GRU controller on top of the certified REN memory (V + M + recurrent C); the
+#             certificates on M are unchanged; 3 seeds
 # Each is a single comparison arm, not an ablation family: no follow-up steps depend on them.
 # ==============================================================================================
 NONWM = [("bal400", R, 256, "bal400.ctrl", (0.3, 6, 7)), ("dense", D, 2048, "dense.ctrl", (1, 12, 14))]
@@ -408,7 +412,11 @@ for cell, data, mb, gate, (h_wh, h_rppo, h_qmix) in NONWM:
             ("rppo", "--memories raw --encoder gru", h_rppo,
              "end-to-end recurrent PPO, no world model (raw features + GRU over decisions), 3 seeds"),
             ("qmix", "--memories {LREN} --learner qmix", h_qmix,
-             "QMIX value decomposition on the certified world model, 3 seeds")):
+             "QMIX value decomposition on the certified world model, 3 seeds"),
+            ("grutok", "--memories none --encoder gru", h_rppo,
+             "diagnostic: GRU controller on the 16 B token, no REN memory (recurrence without M), 3 seeds"),
+            ("grulren", "--memories {LREN} --encoder gru", h_rppo,
+             "candidate: GRU controller on top of the certified REN memory (V + M + recurrent C), 3 seeds")):
         out = f"{data}/ctrl_{tag}"
         STEPS += [
             dict(id=f"{cell}.{tag}.models", after=[gate], hours=0.0, note="reuse the fitted V and M",
